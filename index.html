@@ -2248,6 +2248,8 @@ function _reclaimSpace(){
     try{ if(typeof pruneHist   === "function") pruneHist();   }catch(_){}
     // 1 bis) Lo ya enviado y fuera de plazo de Salas, Tanques, Zonas y el 📜 Historial de Maduración (2026-11-03).
     try{ if(typeof _madLimpiezaDeEspacio === "function") _madLimpiezaDeEspacio(); }catch(_){}
+    // 1 ter) T3.2 · los borradores de formularios de Maduración de días pasados, los más viejos primero (la mitad más vieja).
+    try{ if(typeof _madBorrSoltarViejos === "function" && _madBorrSoltarViejos(false)) freed = true; }catch(_){}
     // 2) Elimina FOTOS caducadas (FTTL) — suelen ser lo más pesado en cuota.
     try{
       const now = Date.now(), rm = [];
@@ -2503,10 +2505,21 @@ function _algLogSave(list){
   try{ localStorage.setItem(ALGLOG_KEY, JSON.stringify(list||[])); }
   catch(x){ toast("No se pudo actualizar la bitácora (espacio insuficiente)","err"); }
 }
+/* Punto 2 · F2 (revisión del 15-11; pauta del 24-11) · «SIN ESPACIO, Y LO DICE». Varios guardados de comodidad (borradores de Score,
+   Auditoría y Mantenimiento, la agenda de Alimentación…) fallaban en silencio. Ahora lo dicen, una vez por minuto y por cosa (cada
+   tecla vuelve a guardar: sin el freno, el aviso saldría en cada una). */
+const _avisoSinSitioTs = {};
+function _avisoSinSitio(que){
+  const t = Date.now();
+  if(_avisoSinSitioTs[que] && t - _avisoSinSitioTs[que] < 60000) return;
+  _avisoSinSitioTs[que] = t;
+  toast("⚠ Sin espacio en este equipo: " + que + " NO se guardó. Lo tecleado sigue en pantalla: envíalo, o libera espacio en ⚙ Config (🧹).", "err", 7000);
+}
 function pruneAlgLog(){
   const now = Date.now();
-  const list = _algLogRaw().filter(h => h && h.syncedAt && (now - h.syncedAt) < ALGLOG_TTL_MS);
-  _algLogSave(list);
+  const raw = _algLogRaw();
+  const list = raw.filter(h => h && h.syncedAt && (now - h.syncedAt) < ALGLOG_TTL_MS);
+  if(list.length !== raw.length) _algLogSave(list);   // F2 (B, 25-11) · sólo si quitó algo: si no, con el equipo lleno avisaba en cualquier módulo
   return list;
 }
 function loadAlgLog(){
@@ -3329,6 +3342,21 @@ function _colaVersionEnCola(kind, rec){
    rechaza) y entonces ya no quedaba otra copia; con una versión anterior en la cola, lo cambiado después se perdía. Es la regla de la
    limpieza y del espacio (A8, punto 25): lo que espera en la cola no se toca. Sin nada en la cola, se pregunta: se perdería. */
 const QUITAR_EN_COLA = "espera en la cola para enviarse: no se puede quitar de este dispositivo hasta que llegue a la hoja (o la cola lo descarte). 🔄 lo envía en cuanto haya conexión.";
+/* Punto 2 · F3 (revisión del 15-11; pauta del 24-11) · la regla del punto 14 («No dejar quitarlo») llega a los 🗑 que no la tenían:
+   AsT, Biomol, Laboratorio, Algas, los días anteriores, Larvicultura y lo guardado con 💾 mientras se envía. ¿Espera en la cola un
+   envío de este tipo con alguna llave que cumpla `es`? */
+function _colaLleva(kind, es){
+  return _loadSyncQueue().some(function(it){
+    const m = it && it.mark;
+    return !!(m && m.kind === kind && Array.isArray(m.keys) && m.keys.some(function(k){ return es(String(k)); }));
+  });
+}
+/* Antes de quitar algo: con algo suyo en la cola, no se quita (y se dice); sin enviar, se avisa de que se pierde; ya enviado, el aviso
+   de siempre. Devuelve si se puede seguir. */
+function _quitarConCola(enCola, sinEnviar, que, femenino, avisoEnviado){
+  if(enCola || sinEnviar) return _quitarNoEnviado(enCola ? "actual" : null, que, femenino);
+  return confirm(avisoEnviado);
+}
 function _quitarNoEnviado(enCola, que, femenino, borrar){
   const Que = que.charAt(0).toUpperCase() + que.slice(1);
   if(enCola === "actual" || enCola === "anterior"){ toast("⏳ " + Que + " " + QUITAR_EN_COLA, "warn", 9000); return false; }
@@ -3911,7 +3939,10 @@ async function postPayload(payload, url, opts){
       return false;
     }
     _setOut("queued");
-    if(!(opts && opts.sinAvisos)) toast("📶 Conexión inestable — guardado en cola; se sincronizará y verificará automáticamente","warn",5500);
+    // T1.6 (revisión del 15-11; pauta del 24-11) · si no salió directo porque otro envío de lo mismo espera delante (_colaSolapa), la red
+    // está bien: decir «conexión inestable» confundía. Se dice lo que pasa.
+    if(!(opts && opts.sinAvisos)) toast(_directo ? "📶 Conexión inestable — guardado en cola; se sincronizará y verificará automáticamente"
+      : "⏳ Guardado en cola detrás de otro envío de lo mismo (va en orden, para que gane lo último); sale en unos segundos","warn",5500);
     // F2: intento de auto-resolución. A los 8s (margen para que un envío lento
     // termine en el servidor) se vacía la cola: _verifyReqId confirmará por
     // lectura si el dato SÍ llegó y reconciliará "En verificación" → sincronizado,
@@ -3975,7 +4006,16 @@ function _datosPorFecha(m, pend){
     return { fichas:porFecha[d], fecha:d, datos:datos };
   });
 }
+/* T1.5 (revisión del 15-11; pauta del 24-11) · un segundo 🔄 mientras el primero esperaba a la red terminaba en el acto diciendo
+   «¡Datos registrados!» sin haber enviado nada (sólo el «en curso» de postPayload). Ahora se dice que ya está sincronizando y no se
+   repite. */
+let _syncAllVuelo = false;
 async function syncAll(){
+  if(_syncAllVuelo){ toast("⏳ Ya se está sincronizando: espera a que termine.","info",3500); return; }
+  _syncAllVuelo = true;
+  try{ return await _syncAllCuerpo(); } finally { _syncAllVuelo = false; }
+}
+async function _syncAllCuerpo(){
   // Atajo: Microbiología delega en syncMic / syncCal (reemplazo por sesión a sus hojas).
   if(isMicMod(curMod)){
     // Guarda PRIMERO el análisis que está EN PANTALLA. Sin esto, lo capturado y aún no
@@ -4303,10 +4343,24 @@ function _esDiaIso(d){ return /^\d{4}-\d{2}-\d{2}$/.test(String(d || "")); }
 function _diaCorto(d){ const p = String(d).split("-"); return p.length === 3 ? p[2] + "/" + p[1] : String(d); }
 function _algHistVacia(k){ let l = null; try{ l = JSON.parse(localStorage.getItem(k)); }catch(_){} return !Array.isArray(l) || !l.length; }
 /** Fichas de Larvicultura del módulo `m` guardadas en días ANTERIORES y sin enviar: [{ key, ficha, dia, e }], de la más vieja. */
+/** ¿Hay una copia MÁS NUEVA (guardada otro día después) de la misma ficha con la misma fecha de ficha? */
+function _previaSuperada(pre, f, d, e){
+  const fecha = e && e.data && e.data.fecha;
+  if(!fecha) return false;
+  for(let i = 0; i < localStorage.length; i++){
+    const k = localStorage.key(i);
+    if(!k || !k.startsWith(pre + f + "_")) continue;
+    const d2 = k.slice((pre + f + "_").length);
+    if(!_esDiaIso(d2) || d2 <= d) continue;
+    let o = null; try{ o = JSON.parse(localStorage.getItem(k)); }catch(_){}
+    if(o && o.data && o.data.fecha === fecha && (Number(o.updatedAt) || 0) >= (Number(e.updatedAt) || 0)) return true;
+  }
+  return false;
+}
 function _previasFichas(m){
   const out = [];
   if(!isValidMod(m) || !isStdMod(m)) return out;   // ⚠ isStdMod son negaciones: también es «true» con un módulo nulo
-  const hoy = today(), pre = PRE + mLabel(m) + "_";
+  const hoy = today(), pre = PRE + mLabel(m) + "_", superadas = [];
   for(let i = 0; i < localStorage.length; i++){
     const k = localStorage.key(i);
     if(!k || !k.startsWith(pre)) continue;
@@ -4316,8 +4370,13 @@ function _previasFichas(m){
     if(!_esDiaIso(d) || d >= hoy || (FICHAS.indexOf(f) === -1 && f !== "desinfeccion")) continue;
     let e = null; try{ e = JSON.parse(localStorage.getItem(k)); }catch(_){}
     if(!e || e.mod !== m || e.ficha !== f || e.synced || !e.data || typeof e.data !== "object" || Array.isArray(e.data)) continue;
+    /* T1.4 (revisión del 15-11; pauta del 24-11, usuario: «La nueva manda; la vieja no sale») · guardada a las 23:59 y corregida a
+       las 00:01 con la MISMA fecha de ficha, quedan dos copias (la clave lleva el día del guardado). La vieja no se ofrece ni se envía
+       —saldría encima de la corrección— y se retira del equipo. */
+    if(_previaSuperada(pre, f, d, e)){ superadas.push(k); continue; }   // se retiran al terminar: quitar mientras se recorre por índice salta claves
     out.push({ key:k, ficha:f, dia:d, e:e });
   }
+  superadas.forEach(function(k){ try{ localStorage.removeItem(k); _invalidateLoadE(k); }catch(_){} });
   return out.sort(function(a, b){ return a.dia < b.dia ? -1 : a.dia > b.dia ? 1 : (a.ficha < b.ficha ? -1 : 1); });
 }
 /** Registros de Lab. Algas de días ANTERIORES que siguen en su historial (= sin enviar): [{ key, dia, lista }]. */
@@ -4433,9 +4492,18 @@ function previasDescartar(){
   const lista = lab ? _previasAlgas() : _previasFichas(curMod);
   const n = lab ? lista.reduce(function(a, x){ return a + x.lista.length; }, 0) : lista.length;
   if(!n){ _previasPintar(); return; }
-  if(!confirm("¿Descartar " + n + (lab ? " registro(s) de Lab. Algas" : " ficha(s)") + " de días anteriores SIN ENVIAR?\nSe borran de este dispositivo y no llegarán a la hoja.")) return;
-  lista.forEach(function(x){ try{ localStorage.removeItem(x.key); }catch(_){} if(!lab) _invalidateLoadE(x.key); });
-  toast("🗑 Descartado lo de días anteriores (" + n + ")", "info", 4000);
+  /* T1.3 (pauta 24-11) · decía «no llegarán a la hoja» de lo que esperaba en la cola, que llega igual. Lo de la cola no se descarta
+     (punto 14): se deja y se dice; el resto, sí. */
+  const _enCola = function(x){ return lab
+    ? _colaLleva("alg", function(k){ return x.lista.some(function(h){ return h && String(h.id) === k; }); })
+    : _colaLleva("fichas", function(k){ return k === curMod + "|" + x.ficha + "|" + x.dia; }); };
+  const quedan = lista.filter(_enCola), fuera = lista.filter(function(x){ return !_enCola(x); });
+  if(!fuera.length){ toast("⏳ Lo de días anteriores " + QUITAR_EN_COLA, "warn", 9000); return; }
+  const nf = lab ? fuera.reduce(function(a, x){ return a + x.lista.length; }, 0) : fuera.length;
+  if(!confirm("¿Descartar " + nf + (lab ? " registro(s) de Lab. Algas" : " ficha(s)") + " de días anteriores SIN ENVIAR?\nSe borran de este dispositivo y no llegarán a la hoja."
+    + (quedan.length ? "\n\n(" + quedan.length + " más esperan en la cola: ésas no se tocan y llegarán.)" : ""))) return;
+  fuera.forEach(function(x){ try{ localStorage.removeItem(x.key); }catch(_){} if(!lab) _invalidateLoadE(x.key); });
+  toast("🗑 Descartado lo de días anteriores (" + nf + ")" + (quedan.length ? " · " + quedan.length + " siguen en la cola" : ""), "info", 4000);
   try{ _previasPintar(); updateDots(); updateSyncUI(); }catch(_){}
 }
 
@@ -4618,6 +4686,9 @@ function enter(){
 }
 
 function goBack(){
+  if(_blancoEditado() && !confirm(BLANCO_SIN_ENVIAR)) return;   // T8.4 (pauta 24-11)
+  // T3.1 (auditoría de B) · un formulario de Maduración tecleado que no cabe: salir lo perdía tras el aviso; ahora se pregunta, como en las grillas.
+  try{ if(isMadMod(curMod) && MAD_BORR_FICHAS[curTab] && !madBorrGuardarYa(curTab) && !confirm(MAD_BORR_SALIR_SIN_ESPACIO)) return; }catch(_){}
   /* 2026-11-05 (pauta A7, usuario: «Preguntar») · Salir no guarda la grilla: deja su copia de recuperación. Sin sitio tampoco para ella,
      lo tecleado se perdería: se pregunta. Quien sigue ya lo da por perdido: no se le vuelve a preguntar al volver. */
   /* T3.9 (revisión del 15-11; pauta del 24-11, usuario: «Preguntar antes de salir») · con la grilla tecleada sin guardar, la copia ↩ caduca
@@ -4657,8 +4728,7 @@ function goBack(){
   // Lo de pantalla del AsT y de Traslado ya tiene su copia (arriba): no se pinta al volver al módulo, que abre con lo guardado.
   _astAlVolver = null; _trasAlVolver = null;
   _astFormDirty = false;
-  // 2026-09-24 · y el borrador de una ficha de formulario, si quedaba algo tecleado por guardar.
-  try{ if(isMadMod(curMod) && MAD_BORR_FICHAS[curTab]) madBorrGuardarYa(curTab); }catch(_){}
+  // 2026-09-24 · y el borrador de una ficha de formulario: se guarda al ENTRAR en goBack (T3.1, que pregunta si no cabe).
   if(_recTimer){ clearInterval(_recTimer); _recTimer = null; }
   _algEditingId = null;  // limpia modo edición Lab. Algas al salir del módulo
   _blancoState = null;   // limpia sandbox Blanco
@@ -4807,11 +4877,17 @@ function selTab(t){
   // 2026-09-24 · y al salir de una ficha de FORMULARIO, lo tecleado pendiente se guarda ya (hasta hoy no se guardaba aquí).
   if(isMadMod(curMod) && MAD_BORR_FICHAS[curTab]){ try{ madBorrGuardarYa(curTab); }catch(_){} }
   // Grilla de Mareas: vuelca lo tecleado/pegado antes de cambiar de pestaña.
-  if(curTab === "marea"){ try{ clearTimeout(_mareaDirtyTm); saveMareaDraftObj({ rows:_collectMareaGrid() }); }catch(_){} }
+  // T6.4 (pauta 24-11) · Mareas: si lo tecleado no cabe, se pregunta antes de dejar la pestaña (antes se perdía sin aviso).
+  if(curTab === "marea"){
+    let _rows = [], _ok = true;
+    try{ clearTimeout(_mareaDirtyTm); _rows = _collectMareaGrid(); _ok = saveMareaDraftObj({ rows:_rows }) !== false; }catch(_){}
+    if(!_ok && _rows.length && !confirm(MAREA_SIN_ESPACIO)) return;
+  }
   // Revisión 15-11 (T6.1) · Biomol: lo pegado sin guardar se guarda al dejar la pestaña (o al volver a pulsarla): se repinta desde lo guardado.
-  if(curTab === "biomol" && isBioMod(curMod)){ try{ if(_bioGridDirty) saveBioGrid({ silent:true, noRender:true }); }catch(_){} }
+  if(curTab === "biomol" && isBioMod(curMod) && _bioGridDirty){ if(!_bioGridSePuedeDejar()) return; }   // T6.4 · si no cabe, se pregunta
   // 2026-11-12 (punto 1) · As Técnico y Traslado: lo que hay en pantalla, para pintarlo al volver (no guarda ni envía nada).
   if(isAstMod(curMod)) _astTrasAlSalir();
+  _blancoTomarPantalla();   // T8.4 (pauta 24-11) · al volver, Blanco se pinta con lo corregido, no con la copia original
   curTab = t;
   closeHistMenu();
   document.querySelectorAll(".ftab").forEach(b=>b.classList.toggle("on",b.dataset.f===t));
@@ -5038,6 +5114,52 @@ function _rangeGuard(){
 }
 /* 2026-11-13 (punto 27) · El aviso de una ficha de Larvicultura sin fecha válida; true = no seguir. Lab. Algas no entra (su regla es otra:
    «la Fecha o las Cel/mL»). */
+/* F5 (revisión del 15-11; pauta del 24-11, usuario: «Todos en español») · un número que el navegador NO entiende («1e», «e5», «--3»…)
+   llega VACÍO (validity.badInput) y viajaba vacío sin aviso. Ahora se marca y no se guarda ni se envía hasta corregirlo. Devuelve los
+   nombres de los campos malos (o []). */
+function _numerosMalos(root){
+  const el = typeof root === "string" ? document.querySelector(root) : root;
+  if(!el) return [];
+  const malos = [];
+  el.querySelectorAll('input[type="number"]').forEach(function(i){
+    const mal = !!(i.validity && i.validity.badInput);
+    if(i.classList) i.classList.toggle("inp-bad", mal);
+    if(mal) malos.push(_nombreDeCampo(i));
+  });
+  return malos;
+}
+function _nombreDeCampo(i){
+  const lab = i.closest(".mf") && i.closest(".mf").querySelector("label");
+  if(lab && lab.textContent.trim()) return lab.textContent.trim();
+  const td = i.closest("td"), tr = td && td.parentElement, tabla = td && td.closest("table");
+  if(td && tabla){   // en una tabla: «columna · fila» (las fichas de Larvicultura no tienen <label>)
+    /* La columna REAL de la celda (sumando los colspan de las de antes) y, en la cabecera, la celda MÁS BAJA que la cubre, contando
+       rowspan y colspan de todas sus filas (auditoría de B: con «TQ» y «Estadio» en rowspan, mirar sólo la última fila corría 2). */
+    let col0 = 0;
+    const _cs = function(c){ return Number(c.getAttribute("colspan")) || 1; }, _rs = function(c){ return Number(c.getAttribute("rowspan")) || 1; };
+    for(const c of Array.from(tr.children)){ if(c === td) break; col0 += _cs(c); }
+    const filas = Array.from(tabla.querySelectorAll("thead tr")), ocup = [];
+    let nombre = "";
+    filas.forEach(function(r, ri){
+      let c = 0;
+      Array.from(r.children).forEach(function(cel){
+        while(ocup[ri] && ocup[ri][c]) c++;
+        const cs = _cs(cel), rs = _rs(cel);
+        for(let a = 0; a < rs; a++) for(let b = 0; b < cs; b++){ (ocup[ri + a] = ocup[ri + a] || [])[c + b] = true; }
+        if(col0 >= c && col0 < c + cs && cel.textContent.trim()) nombre = cel.textContent.trim();   // la de más abajo gana
+        c += cs;
+      });
+    });
+    const row = tr && tr.firstElementChild && tr.firstElementChild !== td ? tr.firstElementChild.textContent.trim() : "";
+    if(nombre || row) return [nombre, row].filter(Boolean).join(" · ");
+  }
+  return i.getAttribute("aria-label") || i.title || i.name || "un campo";
+}
+function _avisoNumerosMalos(malos, que){
+  if(!malos.length) return false;
+  toast("⚠ «" + malos[0] + "»" + (malos.length > 1 ? " y " + (malos.length - 1) + " campo(s) más" : "") + " no es un número que se entienda. " + que + ": corrígelo (marcado en rojo).", "err", 8000);
+  return true;
+}
 function _fichaSinFecha(fid, que){
   if(fid === "algas") return false;
   const e = _fechaFichaError("fp-" + fid);
@@ -5050,6 +5172,7 @@ function localSave(fid){
   // R2: bloquea si hay valores fuera del rango declarado (min/max).
   if(_rangeGuard()) return;
   if(_fichaSinFecha(fid, "No se guardó")) return;   // punto 27
+  if(_avisoNumerosMalos(_numerosMalos("#fp-" + fid), "No se guardó")) return;   // F5
   // SECURITY: validate inputs before persisting
   if(!validateFicha(fid, data)) return;
   // Si el navegador no persiste de verdad (cuota llena / incógnito), NO mentir
@@ -5073,6 +5196,7 @@ async function localSync(fid){
   // R2: bloquea si hay valores fuera del rango declarado (min/max).
   if(_rangeGuard()) return;
   if(_fichaSinFecha(fid, "No se guardó ni se envió")) return;   // punto 27
+  if(_avisoNumerosMalos(_numerosMalos("#fp-" + fid), "No se guardó ni se envió")) return;   // F5
   if(!validateFicha(fid, data)) return;
   // Block sync without corrida y sin técnico para M01-M10 y CIO (las 6 fichas
   // estándar). Lab. Algas se excluye porque su validación se hace en syncAll.
@@ -5289,7 +5413,10 @@ function renderFicha(fid){
 function clearFicha(fid){
   if(!ALL_FICHAS.includes(fid)) return;
   const label = FICHA_LABELS[fid] || fid;
-  if(!confirm("¿Borrar todos los datos de " + label + "?\nEsto no afecta lo ya enviado a Google Sheets.")) return;
+  // T2.8 (pauta 24-11) · el aviso era el mismo con la ficha enviada, sin enviar o en la cola.
+  const _e = loadE(curMod, fid), _pre = curMod + "|" + fid;
+  if(!_quitarConCola(_colaLleva("fichas", function(k){ return k === _pre || k.indexOf(_pre + "|") === 0; }), !!(_e && !_e.synced), "lo de " + label, false,
+    "¿Borrar todos los datos de " + label + "?\nEsto no afecta lo ya enviado a Google Sheets.")) return;
   localStorage.removeItem(skey(curMod, fid));
   _invalidateLoadE(skey(curMod, fid));
   _formDirty = false;            // R3: ya no hay datos sin guardar en esta ficha
@@ -5395,8 +5522,10 @@ function editAlgHistEntry(id){
   const entry = list.find(h => h.id === id);
   if(!entry){ toast("Registro no encontrado en el historial","warn"); return; }
   if(_algSinAgregar() && !confirm(_ALG_ABRIR_PISA)) return;   // pendiente 12
+  /* T2.6 (revisión del 15-11; pauta del 24-11) · sin espacio, el registro no se carga en la ficha: antes quedaba la ficha VACÍA en «modo
+     edición» y 💾 habría sustituido la entrada pendiente por ella. Ahora no se entra en edición y se dice. */
+  if(!saveE(curMod, "algas", Object.assign({}, entry.data), false)){ _algSinSitioEditar(); return; }
   _algEditingId = id;
-  saveE(curMod, "algas", Object.assign({}, entry.data), false);
   renderAlgas();
   // Lleva al usuario al inicio del formulario para que vea los campos cargados
   try{
@@ -5433,7 +5562,8 @@ function _algRepintarConservando(){
 }
 
 function removeAlgHistConfirm(id){
-  if(!confirm("¿Eliminar este registro del historial?\nNo afecta a registros ya sincronizados.")) return;
+  // T2.7 (pauta 24-11) · lo del historial está SIN ENVIAR (lo enviado pasa a la Bitácora): con su envío en la cola no se quita.
+  if(!_quitarNoEnviado(_colaLleva("alg", function(k){ return k === String(id); }) ? "actual" : null, "este registro", false)) return;
   removeAlgHistById(id);
   toast("Registro eliminado del historial","ok",2500);
   _algRepintarConservando();
@@ -5443,6 +5573,8 @@ function removeAlgHistConfirm(id){
 function clearAlgHistConfirm(){
   const list = loadAlgHist();
   if(list.length === 0){ toast("El historial ya está vacío","info",2000); return; }
+  const _ids = list.map(h => h && String(h.id));
+  if(_colaLleva("alg", function(k){ return _ids.indexOf(k) !== -1; })){ toast("⏳ Hay registros del historial que " + QUITAR_EN_COLA, "warn", 9000); return; }   // T2.7
   if(!confirm("¿Vaciar TODO el historial? Se perderán "+list.length+" registro(s) que aún no fueron sincronizados.")) return;
   clearAlgHist();
   toast("Historial vaciado","ok",2500);
@@ -6283,9 +6415,9 @@ function loadCS(m){
     return obj;
   }catch(x){ return {}; }
 }
-function saveCS(m, data){
-  try{ localStorage.setItem(csKey(m), JSON.stringify(data || {})); }
-  catch(x){ toast("No se pudo guardar (espacio insuficiente)","err"); }
+function saveCS(m, data){   // T2.3 · devuelve si quedó guardada
+  try{ localStorage.setItem(csKey(m), JSON.stringify(data || {})); return true; }
+  catch(x){ toast("No se pudo guardar (espacio insuficiente)","err"); return false; }
 }
 function clearCS(m){
   try{ localStorage.removeItem(csKey(m)); }catch(x){}
@@ -6362,7 +6494,8 @@ function saveCSData(){
     if(v === "" || v <= 0) continue;
     data["si_"+i] = v;
   }
-  saveCS(curMod, data);
+  // T2.3 (pauta 24-11) · sin espacio no se dice «guardada» ni se recalcula con la vieja: el panel se queda abierto con lo tecleado.
+  if(!saveCS(curMod, data)) return;
   toast("Cantidad sembrada guardada","ok",2200);
   // Re-renderiza la ficha de Población para reflejar el auto-cálculo
   if(curTab === "poblacion") rcPob();   // revisión 15-11 (T2.2) · recalcular EN SU SITIO: repintar desde lo guardado borraba lo tecleado
@@ -6471,6 +6604,7 @@ async function recalcSurvivalForCorrida(){
   });
   if(histChanged) saveHistList(curMod, fullHist);
 
+  let _recalcHoyP = null;
   const eP = loadE(curMod, "poblacion");
   if(eP && String((eP.data||{}).corrida||"").trim() === scan.corr){
     /* A11 (2026-11-06) · loadE devuelve los datos CONGELADOS (Object.freeze, por su caché), y el motor no corre en modo
@@ -6478,8 +6612,11 @@ async function recalcSurvivalForCorrida(){
        con la supervivencia vieja. Ahora se recalcula sobre una copia. */
     const dP = Object.assign({}, eP.data);
     _recalcSvInData(dP, cs);
-    saveE(curMod, "poblacion", dP, getStatus(curMod,"poblacion") === "synced");
+    /* T2.5 (revisión del 15-11; pauta del 24-11) · la ficha cambió: queda SIN ENVIAR hasta que el reenvío de abajo llegue (antes se
+       quedaba «✅» aunque el reenvío fallara o ni saliera). */
+    saveE(curMod, "poblacion", dP, false);
     _recalcAffected[dP.fecha || today()] = dP;   // el día de hoy gana su fecha
+    _recalcHoyP = dP.fecha || today();
     if(curTab === "poblacion") try{ renderPoblacion(); }catch(_){}
   }
 
@@ -6501,7 +6638,11 @@ async function recalcSurvivalForCorrida(){
            salvo. Mismo criterio que `_syncNotOkUI`; aquí va por DÍA porque el panel
            de recálculo lleva una fila por día. Un `rejected` sí sigue siendo error. */
         const o = { dedupeSalt:"recalc:"+mLabel(curMod)+":"+f };
+        // T2.5 · la ficha de HOY lleva su marca: al llegar (directo o desde la cola) se da por enviada con la conciliación común, que
+        // compara la versión. Antes quedaba «✅» aunque el reenvío fallara.
+        if(f === _recalcHoyP && typeof _marcaFichas === "function") o.mark = _marcaFichas(curMod, ["poblacion"]);
         const sent = await postPayload(payload, url, o);
+        if(sent && o.mark && typeof _marcarEnviado === "function") _marcarEnviado(o);
         _recalcStatus[f] = sent ? "ok"
           : (o.outcome === "queued" || o.outcome === "inflight") ? o.outcome : "err";
         /* El GAS manda el porqué en `message` y postPayload lo deja aquí SÓLO cuando
@@ -6564,9 +6705,9 @@ function loadTON(m){
     return obj;
   }catch(x){ return {}; }
 }
-function saveTON(m, data){
-  try{ localStorage.setItem(tonKey(m), JSON.stringify(data || {})); }
-  catch(x){ toast("No se pudo guardar (espacio insuficiente)","err"); }
+function saveTON(m, data){   // T2.3 · devuelve si quedaron guardadas
+  try{ localStorage.setItem(tonKey(m), JSON.stringify(data || {})); return true; }
+  catch(x){ toast("No se pudo guardar (espacio insuficiente)","err"); return false; }
 }
 function clearTON(m){
   try{ localStorage.removeItem(tonKey(m)); }catch(x){}
@@ -6631,7 +6772,7 @@ function saveTONData(){
     if(v === "" || v <= 0) continue;
     data["ton_"+i] = v;
   }
-  saveTON(curMod, data);
+  if(!saveTON(curMod, data)) return;   // T2.3 (pauta 24-11)
   toast("Toneladas guardadas","ok",2200);
   closeTON();
   // Re-renderiza Despacho para reflejar el auto-cálculo de Densidad cosechada
@@ -8288,6 +8429,7 @@ function openBitMenu(ev, id){
   setTimeout(() => document.addEventListener("click", closeHistMenu, {once:true}), 0);
 }
 
+function _algSinSitioEditar(){ toast("⚠ Sin espacio en este equipo: el registro NO se abrió para editar (no cabe en la ficha); sigue donde estaba. Libera espacio en ⚙ Config (🧹).","err",8000); }
 function bitEdit(id){
   closeHistMenu();
   const h = getAlgLogEntry(id);
@@ -8298,8 +8440,8 @@ function bitEdit(id){
   // historial y sincronizar se ACTUALIZA la fila existente en Sheets vía upsert por la
   // columna "Sesión" (aunque se editen Corrida/Módulo/Sistema/Área) — ver upsertAlgasRows
   // en la GAS (debe usar "Sesión" como clave).
+  if(!saveE(curMod, "algas", Object.assign({}, h.data), false)){ _algSinSitioEditar(); return; }   // T2.6 · y NO se saca de la Bitácora
   _algEditingId = null;  // limpia modo edición del historial pendiente, si lo había
-  saveE(curMod, "algas", Object.assign({}, h.data), false);
   removeAlgLogById(id);
   selTab("algas");
   renderAlgas();
@@ -10662,7 +10804,9 @@ function _madResAdmDoc(R, sel, filtro, titulo){
   const mal=R.libro ? madLibroIncompleto(R.libro) : "";
   const avisos=((R.libro && R.libro.avisos) || []).filter(function(a){
     if(!filtro) return true;
-    return a[filtro.tipo]===filtro.nombre || String(a.texto||"").indexOf(filtro.nombre)!==-1;
+    // T3.8 (pauta 24-11) · el nombre ENTERO: «Sala 1» no debe casar con «Sala 10», ni un lote con otro que lo contenga.
+    const _esc = String(filtro.nombre).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return a[filtro.tipo]===filtro.nombre || new RegExp("(^|[^A-Za-z0-9])" + _esc + "(?![A-Za-z0-9])").test(String(a.texto||""));
   }).slice().sort(function(a,b){ return _madResOrden(b.fecha, a.fecha); });
   const lista=avisos.slice(0, MAD_RES_ADM_TOPE).map(function(a){ return '<li>'+escapeHtml(_madUpDMY(a.fecha))+' · '+escapeHtml(a.texto)+'</li>'; }).join("")
     + (avisos.length>MAD_RES_ADM_TOPE ? '<li class="mas">+ '+(avisos.length-MAD_RES_ADM_TOPE)+' más (el detalle completo, en «📒 Detalle del libro» del Saldo)</li>' : "");
@@ -11943,6 +12087,8 @@ function _madLocRepinta(ficha){
 function madLocDescartar(ficha, id){
   const l=madLocLeer(ficha), e=l.filter(function(x){ return x.id===id; })[0];
   if(!e){ toast("Ese envío ya no está guardado en este dispositivo.","warn",3000); _madLocRepinta(ficha); return; }
+  // T3.5 (pauta 24-11) · mientras se envía lo guardado, borrarlo decía «sin enviar» y llegaba igual: se espera a que termine.
+  if(_madLocEnVuelo && _madLocEnVuelo[ficha]){ toast("⏳ Lo guardado de esta ficha se está enviando ahora: espera a que termine para borrar nada.","warn",6000); return; }
   if(!confirm("¿Borrar de este dispositivo lo guardado del "+(e.fecha||"—")+" ("+e.filas+" fila(s)) SIN enviarlo?\nNo se podrá recuperar.")) return;
   madLocGuardar(ficha, l.filter(function(x){ return x.id!==id; }));
   _madLocRepinta(ficha);
@@ -11954,7 +12100,10 @@ function madLocDescartar(ficha, id){
    la del panel en pantalla, que son la misma salvo una fecha tecleada sin confirmar. */
 function _madBorrOlvidarPantalla(ficha, fecha){
   clearTimeout(_madBorrTm[ficha]); _madBorrTm[ficha] = null;   // 2026-09-24 · un guardado pendiente lo resucitaría
-  [fecha, _madBorrFecha[ficha]].forEach(function(d){ if(isValidDate(d)) madBorrOlvidar(ficha, d); });
+  /* T3.6 (revisión del 15-11; pauta del 24-11) · en una ✏️ corrección del 📜, `fecha` es la del envío corregido: su borrador es OTRO
+     (lo que se tecleaba ese día) y no se toca. Se olvida sólo el del panel, que es donde vivía la corrección. */
+  const _dias = _madHistCorrActiva(ficha) ? [_madBorrFecha[ficha]] : [fecha, _madBorrFecha[ficha]];
+  _dias.forEach(function(d){ if(isValidDate(d)) madBorrOlvidar(ficha, d); });
 }
 /* PE1.4 · lo que 💾 y ☁️ comparten: recoger, revisar y construir. null si hay errores (ya los pintó y avisó). */
 /* 2026-11-09 (pendiente 26; usuario: «Como en Movimientos») · LA IDENTIDAD DEL FORMULARIO, como _madMovAsegurarEnvio: va en el ID y se
@@ -12463,8 +12612,11 @@ function madHistGrilla(f, fecha, sala){
 }
 function madHistGrillaPdf(f, fecha, sala){
   if(f!=="salas" && f!=="tanques") return;
+  /* T5.4 (revisión del 15-11; pauta del 24-11) · el filtro del día se pone SÓLO para este PDF: se quedaba puesto, y el 📄 de la grilla
+     de Salas imprimía después ese día en lugar de lo visible. */
+  const antes=_madFilters[f];
   _madFilters[f]={ fecha:fecha, sala: f==="tanques" ? sala : "" };
-  downloadMadPDF(f);
+  try{ downloadMadPDF(f); }finally{ _madFilters[f]=antes; }
 }
 let _madHistFiltro = "";
 function madHistFiltrar(v){ _madHistFiltro=String(v||""); renderMadHistorial(); }
@@ -12515,8 +12667,12 @@ function _madHistPdfDiaHTML(sel){
   const lista=(sel||[]).slice().sort(function(a,b){ return (pos(a.ficha)-pos(b.ficha)) || ((a.ts||0)-(b.ts||0)); });
   const cel=function(v){ return escapeHtml(v==null ? "" : String(v)); };
   const nombre=function(f){ return _madHistNombre(f); };
+  const tabla=function(p){ const h=p.headers||[], filas=p.rows||[];
+    return '<table><thead><tr>'+h.map(function(c){ return '<th>'+cel(c)+'</th>'; }).join("")+'</tr></thead><tbody>'
+      + filas.map(function(r){ return '<tr>'+h.map(function(_, j){ return '<td>'+cel((r||[])[j])+'</td>'; }).join("")+'</tr>'; }).join("")
+      + '</tbody></table>'; };
   const secciones=lista.map(function(x){
-    let titulo, meta, p;
+    let titulo, meta, p, pz=null;
     if(x.e){
       const e=x.e; p=e.payload||{};
       titulo=nombre(e.ficha)+" · "+e.fecha+(e.resumen ? " · "+e.resumen : "");
@@ -12524,14 +12680,16 @@ function _madHistPdfDiaHTML(sel){
         +(e.reenviado ? " · reenvío (el 1.º, el "+_madHistCuando(e.primero)+")" : "");
     } else {
       const g=x.g; p=_madHistPayloadGrilla(g);
+      // T3.7 (revisión del 15-11; pauta del 24-11) · la grilla de Salas lleva sus Zonas (se cuentan juntas en el 📜): también en el PDF.
+      if(g.ficha==="salas") pz=_madHistPayloadGrilla({ ficha:"zonas", fecha:g.fecha, sala:"" });
       titulo=nombre(g.ficha)+" · "+(g.sala || "Todas las salas")+" · "+g.fecha;
       meta="Último envío el "+_madHistCuando(g.ts);
     }
-    const h=p.headers||[], filas=p.rows||[];
+    const filas=p.rows||[], zf=(pz && pz.rows) || [];
     return { titulo:titulo, html:'<section><h2>'+cel(titulo)+'</h2><div class="m">'+cel(meta)+' · '+filas.length+' fila(s), tal como se enviaron a la hoja «'+cel(p.sheetName||"")+'».</div>'
-      + '<table><thead><tr>'+h.map(function(c){ return '<th>'+cel(c)+'</th>'; }).join("")+'</tr></thead><tbody>'
-      + filas.map(function(r){ return '<tr>'+h.map(function(_, j){ return '<td>'+cel((r||[])[j])+'</td>'; }).join("")+'</tr>'; }).join("")
-      + '</tbody></table></section>' };
+      + tabla(p)
+      + (zf.length ? '<div class="m" style="margin-top:6px">Zonas · '+zf.length+' fila(s), tal como se enviaron a la hoja «'+cel(pz.sheetName||"")+'».</div>' + tabla(pz) : "")
+      + '</section>' };
   });
   const fechas=lista.map(function(x){ return x.fecha; }).filter(function(f, i, a){ return f && a.indexOf(f)===i; }).sort();
   const dia=fechas.length<=1 ? (fechas[0]||"") : fechas[0]+" a "+fechas[fechas.length-1];
@@ -12673,9 +12831,33 @@ function madBorrGuardar(ficha, fecha){
   todo[fecha] = fp.innerHTML;
   /* Tope por DÍAS y no por tamaño: una ficha de tres campos y otra con doce tarjetas no caben
      en el mismo presupuesto, y «los últimos 30 días» es lo que el usuario puede predecir. */
-  const dias = Object.keys(todo).sort();
-  while(dias.length > MAD_BORR_MAX) delete todo[dias.shift()];
+  /* T3.2 (pauta del 24-11, usuario: «Olvidar otra y guardar ésta») · con el tope lleno se olvida la más vieja de las DEMÁS: antes, teclear
+     en una fecha más antigua que todas la borraba en el acto a ella misma y decía «guardado». */
+  const dias = Object.keys(todo).filter(function(d){ return d !== fecha; }).sort();
+  while(dias.length + 1 > MAD_BORR_MAX) delete todo[dias.shift()];
   return _lsSet(_madBorrKey(ficha), JSON.stringify(todo));
+}
+/* T3.2 (pauta del 24-11, usuario: «Sí, los más viejos primero») · los borradores de Maduración no los miraba ninguna limpieza. Ahora
+   sueltan los de días PASADOS —nunca el de hoy ni el de la fecha abierta en su ficha—, los más viejos primero: sin espacio, la mitad
+   más vieja (al menos uno) cada vez; con 🧹 Liberar espacio, todos los pasados. Devuelve cuántos soltó. */
+function _madBorrSoltarViejos(todos){
+  const hoy = today(), cands = [];
+  Object.keys(MAD_BORR_FICHAS).forEach(function(ficha){
+    const t = madBorrTodo(ficha);
+    Object.keys(t).forEach(function(d){ if(d < hoy && d !== _madBorrFecha[ficha]) cands.push({ ficha: ficha, d: d }); });
+  });
+  if(!cands.length) return 0;
+  cands.sort(function(a, b){ return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
+  const fuera = todos ? cands : cands.slice(0, Math.max(1, Math.floor(cands.length / 2)));
+  const porFicha = {};
+  fuera.forEach(function(c){ (porFicha[c.ficha] = porFicha[c.ficha] || []).push(c.d); });
+  let n = 0;
+  Object.keys(porFicha).forEach(function(ficha){
+    const t = madBorrTodo(ficha);
+    porFicha[ficha].forEach(function(d){ delete t[d]; n++; });
+    try{ localStorage.setItem(_madBorrKey(ficha), JSON.stringify(t)); }catch(_){}   // ocupa menos que antes: cabe
+  });
+  return n;
 }
 function madBorrLeer(ficha, fecha){
   const t = madBorrTodo(ficha);
@@ -12691,10 +12873,11 @@ function madBorrOlvidar(ficha, fecha){
 }
 /** Guarda YA lo pendiente tras teclear (al salir de la pestaña, al volver atrás). SÓLO si se tecleó: una ficha sin
  *  tocar no se guarda nunca, porque pisaría el borrador que tuviera su día (R1, 2026-09-24). */
-function madBorrGuardarYa(ficha){
-  if(!MAD_BORR_FICHAS[ficha]) return;
+function madBorrGuardarYa(ficha){   // true si no quedó nada sin guardar
+  if(!MAD_BORR_FICHAS[ficha]) return true;
   clearTimeout(_madBorrTm[ficha]); _madBorrTm[ficha] = null;
-  if(_madBorrTocado[ficha]) madBorrGuardar(ficha, _madBorrFecha[ficha]);
+  if(_madBorrTocado[ficha] && !madBorrGuardar(ficha, _madBorrFecha[ficha])){ _avisoSinSitio("el borrador de la ficha de Maduración"); return false; }   // T3.1
+  return true;
 }
 /* El panel se escucha UNA vez: el listener va en el contenedor, que sobrevive a los `innerHTML`. Cada cambio que no sea
    el de la fecha marca la ficha como tocada y programa su guardado; la fecha tiene su propia asa (madBorrFechaChange). */
@@ -12706,7 +12889,7 @@ function _madBorrEscuchar(ficha){
     if(ev && ev.target && ev.target.id === cfg.fecha) return;
     _madBorrTocado[ficha] = true;
     clearTimeout(_madBorrTm[ficha]);
-    _madBorrTm[ficha] = setTimeout(function(){ _madBorrTm[ficha] = null; madBorrGuardar(ficha, _madBorrFecha[ficha]); }, MAD_BORR_ESPERA_MS);
+    _madBorrTm[ficha] = setTimeout(function(){ _madBorrTm[ficha] = null; if(!madBorrGuardar(ficha, _madBorrFecha[ficha])) _avisoSinSitio("el borrador de la ficha de Maduración"); }, MAD_BORR_ESPERA_MS);
   };
   fp.addEventListener("input", alTeclear);
   fp.addEventListener("change", alTeclear);
@@ -12876,6 +13059,10 @@ function _madBorrAdaptar(ficha, fp, dia){
 }
 /** Asa del campo Fecha. Sin nada tecleado, guarda el día que se deja y trae el que se elige (2026-09-15). Con algo
  *  tecleado, lo LLEVA al día elegido si es trabajo nuevo y ese día no tiene nada; si no, pregunta (2026-09-24). */
+const MAD_BORR_SIN_ESPACIO = "⚠ No hay espacio en este equipo para guardar lo tecleado en esta ficha.\n\nAceptar = cambiar de fecha y PERDERLO."
+  + "\nCancelar = quedarte en la fecha de antes, con lo tecleado: ☁️ lo envía, o libera espacio en ⚙ Config (🧹).";   // T3.1
+const MAD_BORR_SALIR_SIN_ESPACIO = "⚠ No hay espacio en este equipo para guardar lo tecleado en esta ficha.\n\nAceptar = salir y PERDERLO."
+  + "\nCancelar = quedarte, con lo tecleado: ☁️ lo envía, o libera espacio en ⚙ Config (🧹).";
 function madBorrFechaChange(ficha){
   const cfg = MAD_BORR_FICHAS[ficha];
   if(!cfg) return;
@@ -12883,6 +13070,7 @@ function madBorrFechaChange(ficha){
   if(!f) return;
   const nueva = f.value;
   const previa = _madBorrFecha[ficha];
+  const _autoAntes = _madBorrAuto[ficha];   // «quedarse» (T3.1) la devuelve
   if(isValidDate(nueva) && previa !== nueva) _madBorrAuto[ficha] = (nueva === today()) ? nueva : null;   // T3.3 · elegida a mano: ya no es «de la app»
   /* Una fecha A MEDIO TECLEAR llega aquí vacía. Ni se guarda ni se trae, y sobre todo NO se
      toca `_madBorrFecha`: perder el último día válido haría que la siguiente fecha entera ya no
@@ -12910,7 +13098,9 @@ function madBorrFechaChange(ficha){
       _madBorrTm[ficha] = setTimeout(function(){ _madBorrTm[ficha] = null; madBorrGuardar(ficha, _madBorrFecha[ficha]); }, MAD_BORR_ESPERA_MS);
       return;
     }
-    if(isValidDate(previa)) madBorrGuardar(ficha, previa);
+    /* T3.1 (revisión del 15-11; pauta del 24-11) · sin espacio para el borrador del día que se deja, cambiar de fecha lo PERDÍA (el panel
+       pasa al otro día). Ahora se pregunta; quedarse devuelve la fecha. */
+    if(isValidDate(previa) && !madBorrGuardar(ficha, previa) && !confirm(MAD_BORR_SIN_ESPACIO)){ f.value = previa; _madBorrAuto[ficha] = _autoAntes; return; }
   }
   /* Se trae el día elegido. Sin borrador, la ficha se monta LIMPIA: arrastrar lo de ayer a un día en el que no se
      tecleó nada es lo que pedía el 2026-09-15. Sin tocar, lo que se deja no se guarda: ya estaba guardado, o no
@@ -13411,10 +13601,17 @@ async function madMovGuardar(){ return _madGridBloqueada("fp-movimientos", async
   let _p=_madMovPreparar(_loc>0); if(!_p) return;
   if(!_p.payload.rows.length && !_loc){ toast("No hay ningún tramo completo que guardar.","warn",4000); return; }
   // Se pregunta ANTES de enviar nada: «Cancelar» tampoco envía lo guardado. Una corrección reemplaza su propia fila: de ésa no se pregunta.
-  const _aMirar=(_madHistCorrActiva("movimientos") ? [] : _p.payload.rows).concat(_loc ? _madMovFilasGuardadas() : []);
+  const _corrAntes=_madHistCorrActiva("movimientos");   // T4.8 · la de ANTES de esperar a la hoja
+  const _aMirar=(_corrAntes ? [] : _p.payload.rows).concat(_loc ? _madMovFilasGuardadas() : []);
   if(!(await _madMovConfirmarRepetidos(_aMirar))){ _madMovNoEnviado(); return; }
   // Leer la hoja puede tardar hasta 15 s: sale lo que se ve ahora, no lo de antes de esperar.
+  /* T4.8 (revisión del 15-11; pauta del 24-11) · pero si en la espera se abrió (o se cerró) una ✏️ corrección del 📜 en esta ficha,
+     ya no es el mismo envío: saldría esa corrección en lugar del movimiento nuevo, diciendo «registrado». No sale nada. */
   _p=_madMovPreparar(_loc>0); if(!_p) return;
+  if(_madHistCorrActiva("movimientos")!==_corrAntes){
+    toast("⚠ Mientras se comprobaba la hoja cambió lo que hay en Movimientos (¿se abrió ✏️ Editar del 📜?). No se envió nada: revísalo y vuelve a pulsar ☁️.","warn",8000);
+    return;
+  }
   const model=_p.model, payload=_p.payload;
   // PE1.4 · primero lo guardado con 💾 (lo más viejo antes); si algo falla, lo de pantalla tampoco sale.
   if(_loc && (await _madLocEnviar("movimientos")).fallo) return;
@@ -14163,9 +14360,19 @@ function _madDesPinta(res, filas){
   box.innerHTML=h;
   _madReporteVigila("fp-desoves", "md-report");
 }
+/* T4.3 (revisión del 15-11; pauta del 24-11) · una fecha SECUNDARIA imposible (N2, N5, aplicación: 31/11) llega vacía del navegador y la
+   recogida ponía en su lugar la de oficio, sin avisar. Ahora es un error, como la fecha principal (punto 27). Va aquí y no en madXValidar,
+   que tiene su gemelo en el módulo (paridad). */
+function _madFechasSecMalas(res, sel, que){
+  let n = 0;
+  document.querySelectorAll(sel).forEach(function(el){ const mal = !!(el.validity && el.validity.badInput); if(el.classList) el.classList.toggle("inp-bad", mal); if(mal) n++; });
+  if(n) res.errores.push(que + " no existe (revisa el día y el mes)" + (n > 1 ? ": hay " + n + "." : "."));
+  return res;
+}
 function madDesRevisar(){
   const model=madDesCollect();
   const res=_madFechaPosterior(madDesValidar(model), model.fecha);   // punto 46 (la del desove; las de N2/N5 son futuras por naturaleza)
+  _madFechasSecMalas(res, "#fp-desoves .md-fn2, #fp-desoves .md-fn5", "Una «Fecha N2» o «Fecha N5»");   // T4.3
   _madDesPinta(res, madDesBuildRows(model).length);
   return _madRevisarRemata("md-report", res, MAD_DESOVE_SHEET);
 }
@@ -14244,6 +14451,7 @@ function madDesLogHTML(){
 function _madDesPreparar(conGuardados){
   const model=madDesCollect();
   const res=_madFechaPosterior(madDesValidar(model), model.fecha);   // punto 46 (la del desove; las de N2/N5 son futuras por naturaleza)
+  _madFechasSecMalas(res, "#fp-desoves .md-fn2, #fp-desoves .md-fn5", "Una «Fecha N2» o «Fecha N5»");   // T4.3
   const payload=buildMadDesovePayload(model);
   // Con envíos guardados con 💾, una pantalla SIN filas no es un error: ☁️ envía lo guardado y lo de pantalla se queda.
   if(conGuardados && !payload.rows.length) return { model:model, payload:payload };
@@ -14525,9 +14733,13 @@ function madDesCorreccionCambios(orig, nuevo){
     return sanitizeStr(v, c==="observaciones" ? 300 : 60);
   };
   const campos=[], vaciados=[];
+  /* T4.9 (revisión del 15-11; pauta del 24-11) · un desove viejo enviado SIN N2/N5: la ficha de corrección pone la fecha de OFICIO, y eso
+     contaba como cambio («Corrección registrada (Fecha N2…)» sin haber tocado nada). La de oficio frente a la vacía no es un cambio. */
+  const _of=madDesFechasNauplios(n.fecha || o.fecha);
   MAD_DES_CAMPOS_DATO.forEach(function(c){
     const a=norma(c, o[c]), b=norma(c, n[c]);
     if(a===b) return;
+    if(a==="" && ((c==="fechaN2" && b===_of.n2) || (c==="fechaN5" && b===_of.n5))) return;
     if(b==="") vaciados.push(c); else campos.push(c);
   });
   return { campos:campos, vaciados:vaciados };
@@ -15026,6 +15238,7 @@ function _madFinPinta(res, filas){
 function madFinRevisar(){
   const model=madFinCollect();
   const res=_madFechaPosterior(madFinValidar(model), model.fecha);   // punto 46
+  _madFechasSecMalas(res, "#fp-fin .mf-mbsf", "Una «Fecha aplicación»");   // T4.3
   _madFinPinta(res, madFinBuildRows(model).length);
   return _madRevisarRemata("mf-report", res, MAD_FIN_SHEET);
 }
@@ -15135,6 +15348,7 @@ function _madFinPreparar(conGuardados){
   _madFinAsegurarEnvio();   // pendiente 26 · el ID lleva la identidad del formulario
   const model=madFinCollect();
   const res=_madFechaPosterior(madFinValidar(model), model.fecha);   // punto 46
+  _madFechasSecMalas(res, "#fp-fin .mf-mbsf", "Una «Fecha aplicación»");   // T4.3
   const payload=buildMadFinPayload(model);
   // Con envíos guardados con 💾, una pantalla SIN filas no es un error: ☁️ envía lo guardado y lo de pantalla se queda.
   if(conGuardados && !payload.rows.length) return { model:model, payload:payload };
@@ -15293,7 +15507,8 @@ function madTratProductos(catalogo, v){
 }
 function madTratLotes(v){
   const vistos={}, out=[];
-  (Array.isArray(v) ? v : String(v==null?"":v).split(",")).forEach(function(x){ const l=madDesNormLote(x); if(l && vistos[l]!==1){ vistos[l]=1; out.push(l); } });
+  // T4.10 (pauta 24-11, usuario) · el espacio (y el punto y coma) también separan: «BP BC» son dos lotes, no «BPBC».
+  (Array.isArray(v) ? v : String(v==null?"":v).split(/[,;\s]+/)).forEach(function(x){ const l=madDesNormLote(x); if(l && vistos[l]!==1){ vistos[l]=1; out.push(l); } });
   return out.sort();
 }
 function _madTratSalaId(sala){ return sanitizeStr(sala,30) ? madIngSalaTag(sala) : "GEN"; }
@@ -16387,7 +16602,9 @@ let _madAlim = null;
 function madAlimCfgLeer(){
   try{ const v=JSON.parse(localStorage.getItem(MAD_ALIM_CFG_KEY)||"{}"); return (v && typeof v==="object" && !Array.isArray(v)) ? v : {}; }catch(_){ return {}; }
 }
-function madAlimCfgGuardar(cfg){ try{ localStorage.setItem(MAD_ALIM_CFG_KEY, JSON.stringify(cfg)); }catch(_){} }
+function madAlimCfgGuardar(cfg){   // T4.7 (pauta 24-11) · devuelve si quedó guardada, y lo dice si no
+  try{ localStorage.setItem(MAD_ALIM_CFG_KEY, JSON.stringify(cfg)); return true; }catch(_){ _avisoSinSitio("la agenda de Alimentación"); return false; }
+}
 function madAlimTomasDe(sala){
   const c=madAlimCfgLeer()[sala];
   return (c && Array.isArray(c.tomas) && c.tomas.length) ? c.tomas : MAD_ALIM_TOMAS_ESTANDAR.map(function(t){ return { hora:t.hora, producto:t.producto, pct:t.pct }; });
@@ -16605,7 +16822,7 @@ function madAlimCopiarATodas(btn){
     if(s===origen) return;
     cfg[s]={ tomas:tomas.map(function(t){ return { hora:t.hora, producto:t.producto, pct:t.pct }; }), pendiente:true, ts:Date.now() };
   });
-  madAlimCfgGuardar(cfg);
+  const _agOk=madAlimCfgGuardar(cfg);   // T4.7
   document.querySelectorAll("#ma-salas .ma-sala").forEach(function(otra){
     if(otra.getAttribute("data-sala")===origen) return;
     _madAlimRepintarTomas(otra);
@@ -16613,7 +16830,7 @@ function madAlimCopiarATodas(btn){
     madAlimRecalcular(otra);
   });
   madAlimPintarGeneral();
-  toast("📋 Agenda de "+origen+" copiada a las demás salas: guarda para dejarla en la hoja.","ok",4000);
+  if(_agOk) toast("📋 Agenda de "+origen+" copiada a las demás salas: guarda para dejarla en la hoja.","ok",4000);
 }
 async function madAlimLeer(){
   const btn=document.getElementById("ma-leer-btn"), nota=document.getElementById("ma-nota");
@@ -16633,6 +16850,8 @@ async function madAlimLeer(){
     let cargadas=0;
     if(agendas) Object.keys(agendas).forEach(function(sala){
       if(cfg[sala] && cfg[sala].pendiente) return;   // lo tecleado aquí y sin guardar no se pisa
+      // T4.7 (auditoría de B) · y sin espacio la marca no se guardó: la de PANTALLA (⏳ pendiente visible) también cuenta.
+      { const _el = document.querySelector('#ma-salas .ma-sala[data-sala="' + String(sala).replace(/"/g, '') + '"] .ma-pend'); if(_el && !_el.hidden) return; }
       cfg[sala]={ tomas:agendas[sala].tomas, pendiente:false, ts:Date.now(), desde:agendas[sala].fecha };
       cargadas++;
     });
@@ -16664,6 +16883,7 @@ function _madAlimPinta(res, filas){
 }
 function madAlimRevisar(){
   const model=madAlimCollect(), res=_madFechaPosterior(madAlimValidar(model), model.fecha);   // punto 46
+  _madAlimAvisoDia(res, model, madAlimBuildRows(model).length);   // T4.5 · también al revisar
   _madAlimPinta(res, madAlimBuildRows(model).length);
   return _madRevisarRemata("ma-report", res, MAD_ALIM_SHEET);
 }
@@ -16699,12 +16919,25 @@ function _madAlimAgendaEnviada(enviadas){
   document.querySelectorAll("#ma-salas .ma-sala").forEach(function(el){ if(enviadas.indexOf(el.getAttribute("data-sala"))!==-1){ const b=el.querySelector(".ma-pend"); if(b) b.hidden=true; } });
 }
 /* PE1.4 · lo que 💾 y ☁️ comparten: recoger, revisar y construir. null si hay errores (ya los pintó y avisó). */
+/* T4.5 · el saldo y los pesos son los del día en que se LEYÓ el libro (🔄 Leer): con otra fecha en la ficha —elegida a mano, o la de hoy
+   tras dejar la app abierta de un día para otro— no son los de ese día. Se avisa y se deja seguir (usuario). */
+function _madAlimAvisoDia(res, model, filas){
+  if(!filas || !_madAlim || !model || !model.fecha) return res;
+  const d = new Date(_madAlim.ts || Date.now()), p2 = function(n){ return ("0" + n).slice(-2); };
+  const leido = d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate());
+  const dmy = function(x){ return String(x).split("-").reverse().join("/"); };
+  if(model.fecha !== leido) res.avisos.push("Los animales y los pesos son los del libro leído el " + dmy(leido) + ", no los del " + dmy(model.fecha) + ". Revísalos o vuelve a leer con 🔄 antes de enviar.");
+  return res;
+}
 function _madAlimPreparar(conGuardados){
   const model=madAlimCollect(), res=_madFechaPosterior(madAlimValidar(model), model.fecha), payload=buildMadAlimPayload(model);   // punto 46
   // Con envíos guardados con 💾, una pantalla SIN filas no es un error: ☁️ envía lo guardado y lo de pantalla se queda.
   if(conGuardados && !payload.rows.length) return { model:model, payload:payload };
   /* Punto 4 de la pauta del 24-11 (usuario: «No dejar enviar», como Laboratorio) · con el libro leído INCOMPLETO los animales
      pueden quedarse cortos: ni se guarda ni se envía lo de pantalla hasta releer con 🔄 Leer y que llegue entero. */
+  /* T4.5 (revisión del 15-11; pauta del 24-11, usuario: «Avisar y dejar seguir») · el saldo y los pesos se leen del libro de HOY: con
+     otra fecha, los animales y pesos no son los de ese día (y los pesos cuentan luego como la biometría de ese día). Se avisa. */
+  _madAlimAvisoDia(res, model, payload.rows.length);
   if(payload.rows.length && _madAlim && _madAlim.incompleto){ res.errores.push("El libro llegó INCOMPLETO ("+_madAlim.incompleto+"): los animales pueden quedarse cortos. Vuelve a leer las hojas y, cuando llegue entero, guarda."); }
   _madAlimPinta(res, payload.rows.length);
   if(res.errores.length){ toast("Corrige los errores antes de guardar.","err",4000); return null; }
@@ -16744,6 +16977,8 @@ async function madAlimGuardar(){ return _madGridBloqueada("fp-alimentacion", asy
     _madAlimAgendaEnviada(model.salas.map(function(s){ return s.sala; }));
     madAlimLogAnota(model.fecha, payload.rows.length, ok ? "ok" : "cola", _envio);
     if(_madHistAnota("alimentacion", payload, model.fecha, _envio)) _madHistCorrSalir("alimentacion");   // 📜 Historial (2026-10-04): corregido, la ficha vuelve a su día
+    _madBorrOlvidarPantalla("alimentacion", model.fecha);   // T3.2 (pauta 24-11, usuario: «Olvidarlo al enviar, como las otras»)
+    _madBorrTocado["alimentacion"] = false;   // lo de pantalla ya salió: que salir de la pestaña no lo vuelva a guardar como borrador
     const lg=document.getElementById("ma-log"); if(lg) lg.innerHTML=madAlimLogHTML();
   }
   if(ok){ toast("✅ Alimentación registrada · "+payload.rows.length+" fila(s)","ok",5000); return; }
@@ -17239,6 +17474,8 @@ function _madBsRevision(){
     const L=h.lectura, v=madBsValidar(L), et="«"+String(L.nombre).trim()+"» ("+(L.fechaCorte||"sin corte")+"): ";
     L.errores.concat(v.errores).forEach(function(e){ errores.push(et+e); });
     L.avisos.concat(v.avisos).forEach(function(a){ avisos.push(et+a); });
+    // T4.6 (revisión del 15-11; pauta del 24-11) · una fecha de corte posterior a hoy no se sube (punto 46, como las demás fichas).
+    { const _fut = L.fechaCorte ? _fechaPosterior(L.fechaCorte) : ""; if(_fut) errores.push(et + "la fecha de corte " + _fut.replace(/^la fecha /, "")); }
   });
   return { errores:errores, avisos:avisos };
 }
@@ -18585,6 +18822,21 @@ function _reproFechaFutura(fecha){
 function _reproPaso(id, txt){ const el=document.getElementById(id); if(el) el.textContent = txt ? "⏳ " + txt : ""; }
 /** El aviso final: `ok` (lo que dijeron sus envíos), `hecho` («12 desove(s) registrado(s)»), sus envíos (los `opts` de
  *  postPayload: en cola, en curso o rechazado, y por qué) y lo que requiere atención, que va dentro del mismo aviso. */
+/* T5.3 (revisión del 15-11; pauta del 24-11) · un traslado (MATRIZ + Transferencias) o una mortalidad/desove (Bitácora + MATRIZ) son
+   DOS envíos. Si uno llegó (o espera en la cola) y la hoja RECHAZÓ el otro, el aviso era «no se pudo… reintenta», y reintentar
+   duplicaba el traslado con otro TR-ID (o no escribía nunca la segunda hoja). Ahora se dice que quedó A MEDIAS, qué parte está y
+   que NO se vuelva a procesar. `partes` = [[nombre, opts, había], …]. Devuelve true si avisó. */
+function _reproAMedias(id, que, partes, atencion){
+  const llego = function(o){ return o && (o.outcome === "ok" || o.outcome === "queued"); };
+  const hay = partes.filter(function(p){ return p[2]; });
+  const bien = hay.filter(function(p){ return llego(p[1]); }), mal = hay.filter(function(p){ return !llego(p[1]); });
+  if(!bien.length || !mal.length) return false;
+  _reproPaso(id, "");
+  toast("⚠ " + que + " quedó A MEDIAS: " + bien.map(function(p){ return p[0]; }).join(" y ") + " ya lo tiene, pero "
+    + mal.map(function(p){ return p[0] + (p[1].gasMessage ? " (" + p[1].gasMessage + ")" : "") + (p[1].outcome === "rejected" ? " lo rechazó" : " no lo recibió"); }).join(" y ")
+    + ". NO lo vuelvas a procesar (saldría repetido): completa esa hoja a mano o avisa." + ((atencion || []).filter(Boolean).length ? " " + atencion.filter(Boolean).join(" ") : ""), "err", 15000);   // auditoría de B: «inflight» no es «rechazó», y lo que requiere atención no se pierde
+  return true;
+}
 function _reproAvisoFinal(id, ok, hecho, envios, atencion){
   _reproPaso(id, "");
   const extra = (atencion || []).filter(Boolean).join(" ");
@@ -18673,6 +18925,7 @@ async function _madReproProcess(){
     _reproAvisoFinal("repro-paso", true, res.report.processed.length+" "+(tipo==="Desove"?"desove(s) registrado(s)":"mortalidad(es) registrada(s)"), [_o1,_o2], atencion);
     cEl.value="";
   } else {
+    if(!_reproAMedias("repro-paso", "El registro", [["la Bitácora", _o1, !!res.bitacora], ["la MATRIZ", _o2, !!res.matriz]], atencion))   // T5.3
     _reproAvisoFinal("repro-paso", false, "", [_o1,_o2], atencion);
   }
 }
@@ -18878,6 +19131,7 @@ async function _madReproTransfer(){
   if(res.transfer){ okAll=(await postPayload(res.transfer, gasUrl(), _t2)) && okAll; }
   if(res.matriz) _reproUltimaEscritura=Date.now();   // 1a · la MATRIZ cambió: una lectura de antes ya no vale para confirmar
   _madReproShowTransferReport(res.report, trId, okAll);
+  if(!okAll && _reproAMedias("repro-t-paso", "El traslado " + trId, [["la MATRIZ", _t1, !!res.matriz], ["el historial de Transferencias", _t2, !!res.transfer]], atencion)) return;   // T5.3
   _reproAvisoFinal("repro-t-paso", okAll, res.report.moved.length+" individuo(s) transferido(s) en el traslado "+trId, [_t1,_t2], atencion);
   if(okAll) _reproBumpTrSeq(trId);
 }
@@ -19161,7 +19415,7 @@ function renderMadSalas(){
         <div class="sa-info"><span>💾 Guarda para persistir las ${MAD_SALA_OPTS.length} salas y las zonas a la vez</span></div>
         <div class="sa-btns">
           <button class="btn bd" type="button" onclick="clearMadSalasGrid()" title="Borrar todos los registros de Salas y de las zonas del día seleccionado">🗑 Borrar día</button>
-          <button class="btn bpdf" type="button" onclick="downloadMadPDF('salas')" title="PDF con todos los registros visibles">📄 PDF</button>
+          <button class="btn bpdf" type="button" onclick="madGridPDFSalas()" title="PDF del día de la grilla">📄 PDF</button>
           ${madRecBtn}
           <button class="btn bs" type="button" onclick="saveMadSalasGrid()">💾 Guardar local</button>
           <button class="btn bp" type="button" onclick="syncMadSalasGrid()">☁️ Guardar y sincronizar</button>
@@ -20460,7 +20714,7 @@ function madGridPaste(ev, ficha){
   const maxC = Array.from(fp.querySelectorAll('[data-c]')).reduce((m, x) => Math.max(m, parseInt(x.getAttribute('data-c'),10) || 0), 0);
   let filasFuera = 0, colsFuera = 0;
   const conv = _stdConvencion([].concat.apply([], matrix));   // la pista de UN número vale para todo el bloque
-  let malos = 0;
+  let malos = 0, bloqueadas = 0, noPegables = 0;   // T5.5
   matrix.forEach((cells, dr) => {
     if(!filaExiste(r0+dr)){ filasFuera++; return; }
     if(c0 + cells.length - 1 > maxC) colsFuera = Math.max(colsFuera, c0 + cells.length - 1 - maxC);
@@ -20468,6 +20722,10 @@ function madGridPaste(ev, ficha){
       const el = fp.querySelector(`[data-r="${r0+dr}"][data-c="${c0+dc}"]`);
       if(!el) return;
       const val = String(raw).trim();
+      /* T5.5 (revisión del 15-11; pauta del 24-11) · una celda BLOQUEADA (tanque sin animales) no se escribe, y una multiselección
+         (las Obs. sanitarias: un <div> de casillas) no se pega: antes recibían el valor en silencio, o se perdía sin aviso. */
+      if(el.disabled){ if(val !== "") bloqueadas++; return; }
+      if(!('value' in el) || (el.tagName !== 'INPUT' && el.tagName !== 'SELECT' && el.tagName !== 'TEXTAREA')){ if(val !== "") noPegables++; return; }
       if(el.tagName === 'SELECT'){
         const opt = Array.from(el.options).find(o => o.value.toLowerCase()===val.toLowerCase() || o.text.toLowerCase()===val.toLowerCase());
         if(opt) el.value = opt.value;
@@ -20480,6 +20738,8 @@ function madGridPaste(ev, ficha){
     });
   });
   if(malos) toast("📋 " + malos + " celda(s) no eran números y no se pegaron", "warn", 5500);
+  if(bloqueadas) toast("📋 " + bloqueadas + " celda(s) caían en tanques bloqueados (sin animales) y no se pegaron", "warn", 5500);
+  if(noPegables) toast("📋 " + noPegables + " celda(s) caían en las Obs. (se eligen con sus casillas) y no se pegaron", "warn", 5500);
   if(filasFuera || colsFuera) toast("📋 Lo pegado no cabía en la grilla: "
     + [filasFuera ? filasFuera + " fila(s)" : "", colsFuera ? colsFuera + " columna(s) de la derecha" : ""].filter(Boolean).join(" y ")
     + " NO se pegaron." + (filasFuera ? (ficha === 'marea' ? " Mareas admite como mucho " + MAREA_GRID_MAX_ROWS + " filas." : " Agrega filas (➕) si la grilla lo permite y pega el resto.") : ""), "warn", 9000);
@@ -20556,6 +20816,15 @@ if(typeof document!=="undefined" && !window.__madKeyNav){
 }
 
 // ── PDF de la grilla: fija el filtro fecha+sala y reutiliza downloadMadPDF ──
+/* T5.4 (revisión del 15-11; auditoría de B) · el 📄 de Salas imprimía TODAS las fechas del equipo (y con el nombre de hoy): ahora, el
+   día de la grilla, como el de Tanques. El filtro se pone SÓLO para este PDF. */
+function madGridPDFSalas(){
+  const fechaEl = document.getElementById("mad-salas-fecha");
+  const fecha = (fechaEl && isValidDate(fechaEl.value)) ? fechaEl.value : today();
+  const antes = _madFilters.salas;
+  _madFilters.salas = { fecha: fecha, sala: "" };
+  try{ downloadMadPDF("salas"); }finally{ _madFilters.salas = antes; }
+}
 function madGridPDF(ficha){
   const sala = _madTanquesSala;
   if(!sala){ toast("Selecciona una sala primero","warn",2500); return; }
@@ -20606,9 +20875,12 @@ function _collectTanquesGrid(salaOverride, fechaOverride){
          no entiende («--3») llega VACÍO y contaba como celda vaciada. Ahora la celda se marca y se anota, y saveMadTanquesGrid lo
          DICE (con 💾 o ☁️ no guarda nada). La columna no se pone en `data`: ni es un dato ni cuenta como celda VACIADA
          (_madTqVaciadas), que pondría a 0 lo ya guardado de ese tanque. */
-      const el = col.type === "int" ? fp.querySelector(`[name="tg_${tank}_${col.k}"]`) : null;
+      /* F5 (pauta 24-11) · y los PESOS: un negativo se guardaba como 0 sin aviso, y lo que el navegador no entiende contaba como celda
+         vaciada. Se marcan y se dicen como los conteos (los pesos sí admiten decimales). */
+      const el = (col.type === "int" || col.type === "num") ? fp.querySelector(`[name="tg_${tank}_${col.k}"]`) : null;
       if(el){
-        const malo = (v !== "" && !/^\d+$/.test(String(v).trim())) || !!(el.validity && el.validity.badInput);
+        const _t = String(v).trim(), _x = Number(_t.replace(",", "."));
+        const malo = (v !== "" && (col.type === "int" ? !/^\d+$/.test(_t) : !(isFinite(_x) && _x >= 0))) || !!(el.validity && el.validity.badInput);
         if(el.classList) el.classList.toggle("inp-bad", malo);
         if(malo){ invalidos.push({ tanque: tank, k: col.k, valor: v }); return; }
       }
@@ -20631,6 +20903,7 @@ function _collectTanquesGrid(salaOverride, fechaOverride){
 }
 const _MAD_TQ_CONTEO_NOMBRE = { machos_muertos:"Machos muertos", hembras_muertas:"Hembras muertas", machos_descarte:"Machos descarte",
   hembras_descarte:"Hembras descarte", copulas:"Cópulas", muda:"Muda" };
+const _MAD_TQ_PESO_NOMBRE = { peso_machos:"Peso machos", peso_hembras:"Peso hembras" };   // F5 (auditoría de B) · el aviso dice el nombre, no la clave
 
 /* ── EL PARTE DE LA RONDA (usuario, 2026-09-17) ───────────────────────────────
    «Se recogen mortalidades 5 veces al día… lo que hacen es en una hoja ir llenando poco a poco lo que
@@ -20699,7 +20972,7 @@ function madTanquesReabrirParte(){
   const fechaEl = document.getElementById("mad-tanques-fecha");
   const fecha = (fechaEl && isValidDate(fechaEl.value)) ? fechaEl.value : today();
   if(!sala) return;
-  _madCommitActive();
+  if(!_madGridSePuedeDejar()) return;   // T5.6 (pauta 24-11) · si lo tecleado no se pudo guardar, se pregunta como al dejar la grilla
   const list = loadMad("tanques");
   if(_madParteAbierto(list, fecha, sala)){ toast("Ya hay un parte abierto: guárdalo antes de reabrir otro.","warn",4000); return; }
   const ultimo = _madParteSiguiente(list, fecha, sala) - 1;
@@ -20791,8 +21064,8 @@ function saveMadTanquesGrid(opts){
   const _inv = rows.invalidos || [];
   if(_inv.length){
     const _it = _inv[0];
-    const _msg = sala + " · tanque " + _it.tanque + ": «" + (String(_it.valor).trim() || "?") + "» en " + (_MAD_TQ_CONTEO_NOMBRE[_it.k] || _it.k)
-      + " no es un conteo (un número entero, de 0 en adelante)." + (_inv.length > 1 ? " Y " + (_inv.length - 1) + " celda(s) más." : "");
+    const _msg = sala + " · tanque " + _it.tanque + ": «" + (String(_it.valor).trim() || "?") + "» en " + (_MAD_TQ_CONTEO_NOMBRE[_it.k] || _MAD_TQ_PESO_NOMBRE[_it.k] || _it.k)
+      + (_MAD_TQ_CONTEO_NOMBRE[_it.k] ? " no es un conteo (un número entero, de 0 en adelante)." : " no es un peso válido (un número de 0 en adelante).") + (_inv.length > 1 ? " Y " + (_inv.length - 1) + " celda(s) más." : "");
     if(!silent){ toast(_msg + " Corrígelo antes de guardar.", "err", 6500); opts.cancelado = true; return 0; }
     toast(_msg + " Esa celda NO se guardó; el resto sí.", "warn", 6500);
   }
@@ -21072,7 +21345,7 @@ function downloadMadPDF(ficha){
 
   const ts    = new Date();
   const tsStr = ts.toLocaleString('es-EC',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
-  const fecha = today();
+  const fecha = (_madFilters[ficha] && isValidDate(_madFilters[ficha].fecha)) ? _madFilters[ficha].fecha : today();   // T5.4 · el nombre y el código, del día filtrado
   const codigo = genCodigo(ficha, MAD_MOD, fecha);
   const tec    = gcfg('tec','');
 
@@ -21690,11 +21963,25 @@ const BIO_SES_KEY = "larv4_biomol_ses";   // { "<sid>": {fecha, nombre, etiqueta
 let _bioSid = null;                       // análisis en pantalla
 
 function _bioNewSid(){ return "b" + Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
+/* T6.5 (revisión del 15-11; pauta del 24-11) · SIN ESPACIO, un análisis nuevo no se podía guardar: su número quedaba en _bioSid, pero
+   bioSes() no lo encontraba y bioSidActivo() caía al PRIMER análisis del día. La tanda siguiente viajaba con su etiqueta y la hoja,
+   que reemplaza por Sesión, borraba la tanda anterior. Ahora los análisis que no cupieron viven en memoria (_bioSesMem) hasta que se
+   puedan guardar: se ven, se nombran y se envían con SU número. */
+let _bioSesMem = {};
 function _bioSesAll(){
-  try{ const o = JSON.parse(localStorage.getItem(BIO_SES_KEY) || "{}"); return (o && typeof o==="object") ? o : {}; }
-  catch(x){ _silent("_bioSesAll", x); return {}; }
+  let o = {};
+  try{ o = JSON.parse(localStorage.getItem(BIO_SES_KEY) || "{}"); if(!o || typeof o!=="object") o = {}; }
+  catch(x){ _silent("_bioSesAll", x); o = {}; }
+  if(!Object.keys(_bioSesMem).length) return o;
+  const all = Object.assign({}, o, _bioSesMem);   // lo de memoria es lo más nuevo (auditoría de B)
+  Object.keys(all).forEach(function(k){ if(all[k] === null) delete all[k]; });   // null = borrado sin poder guardarlo
+  return all;
 }
-function _bioSesSave(map){ return _lsSet(BIO_SES_KEY, JSON.stringify(map || {})); }
+function _bioSesSave(map){
+  const ok = _lsSet(BIO_SES_KEY, JSON.stringify(map || {}));
+  if(ok) _bioSesMem = {}; else Object.assign(_bioSesMem, map || {});   // T6.5
+  return ok;
+}
 function bioSes(sid){ return _bioSesAll()[sid] || null; }
 
 /** Análisis de una fecha, en orden de creación. */
@@ -22075,6 +22362,7 @@ function loadMareaDraft(){
   try{ const j = localStorage.getItem(MAREA_DRAFT_KEY); const d = j ? JSON.parse(j) : null; return (d && Array.isArray(d.rows)) ? d : { rows:[] }; }
   catch(_){ return { rows:[] }; }
 }
+const MAREA_SIN_ESPACIO = "⚠ No hay espacio en este equipo para guardar lo tecleado en Mareas.\n\nAceptar = seguir y PERDERLO.\nCancelar = quedarte aquí, con lo tecleado: ☁️ lo envía sin guardarlo, o libera espacio en ⚙ Config.";   // T6.4
 function saveMareaDraftObj(d){ try{ return _lsSet(MAREA_DRAFT_KEY, JSON.stringify(d)); }catch(_){ return false; } }
 function _mareaShownRows(){
   const saved = loadMareaDraft().rows.length;
@@ -22086,7 +22374,7 @@ function _collectMareaGrid(){
   for(let fila=1; fila<=n; fila++){
     const g = (k)=>{ const el = fp.querySelector(`[name="mg_${fila}_${k}"]`); return el ? el.value : ""; };
     const row = {}; let hasData = false;
-    MAREA_GRID_COLS.forEach(c=>{ const v = sanitizeStr(g(c.k)); row[c.k] = v; if(v !== "") hasData = true; });
+    MAREA_GRID_COLS.forEach(c=>{ const v = _MAREA_ALTURAS.indexOf(c.k) !== -1 ? _mareaAlturaTxt(g(c.k)) : sanitizeStr(g(c.k)); row[c.k] = v; if(v !== "") hasData = true; });
     if(hasData) out.push(row);
   }
   return out;
@@ -22105,7 +22393,7 @@ function _mareaGridEnSuSitio(){
 }
 function mareaDirty(){
   clearTimeout(_mareaDirtyTm);
-  _mareaDirtyTm = setTimeout(()=>{ try{ saveMareaDraftObj({ rows:_collectMareaGrid() }); }catch(_){} }, 500);
+  _mareaDirtyTm = setTimeout(()=>{ try{ if(saveMareaDraftObj({ rows:_collectMareaGrid() }) === false) _avisoSinSitio("lo tecleado en Mareas"); }catch(_){} }, 500);   // T6.4
 }
 function saveMareaDraft(opts){
   opts = opts || {};
@@ -22149,12 +22437,19 @@ function _mareaFechasMalas(rows){
   return (rows || []).map(function(a){ return sanitizeStr(a.fecha || "").trim(); })
     .filter(function(f){ return f !== "" && !isValidDate(mareaFechaIso(f)); });
 }
+/* T8.5 (revisión del 15-11; pauta del 24-11, usuario: «Sí: conservar el signo») · una altura NEGATIVA («-0,15», por debajo del cero)
+   llegaba en positivo: sanitizeStr (y el cleanCell del GAS) quitan el «-» inicial de un TEXTO, por si es una fórmula. Ahora una altura
+   que es exactamente un número negativo se conserva en la grilla y viaja como NÚMERO, que el GAS no toca. Lo demás, como siempre. */
+const _MAREA_ALTURAS = ["ap1","ab1","ap2","ab2","amp"];
+const _MAREA_NEG = /^-\s*\d+(?:[.,]\d+)?$/;
+function _mareaAlturaTxt(v){ const t = String(v == null ? "" : v).trim(); return _MAREA_NEG.test(t) ? t.replace(/\s+/g, "") : sanitizeStr(t); }
+function _mareaAlturaEnvio(v){ const t = String(v == null ? "" : v).trim(); return _MAREA_NEG.test(t) ? Number(t.replace(/\s+/g, "").replace(",", ".")) : sanitizeStr(t); }
 // Payload → hoja Marea. Sólo filas con Fecha (clave de upsert). El GAS reemplaza por Fecha.
 function buildMareaPayload(rows){
   const headers = MAREA_GRID_HEADERS.slice();
   const out = rows
     .filter(a => sanitizeStr(a.fecha||"") !== "")
-    .map(a => MAREA_GRID_COLS.map(c => c.k === "fecha" ? mareaFechaIso(a.fecha) : sanitizeStr(a[c.k]||"")));
+    .map(a => MAREA_GRID_COLS.map(c => c.k === "fecha" ? mareaFechaIso(a.fecha) : _MAREA_ALTURAS.indexOf(c.k) !== -1 ? _mareaAlturaEnvio(a[c.k]) : sanitizeStr(a[c.k]||"")));
   return { sheetName: MAREA_SHEET, headers, rows: out, replaceKey: true, keyCols:[0] };
 }
 async function syncMareaGrid(){
@@ -22257,9 +22552,12 @@ function bioBorrarSes(sid){
   const nombre = bioSesNombre(sid);
   const list = _bioRaw();
   const mias = list.filter(r => r && r.data && r.data.sid === sid);
-  if(!confirm("¿Borrar «"+nombre+"» ("+mias.length+" muestra(s)) del "+ses.fecha+"?\nSe borra también su reporte y sus imágenes (gel y curvas).\nNo elimina lo ya enviado a Google Sheets.")) return;
+  // T6.6 (pauta 24-11) · con algo suyo en la cola no se borra; sin enviar, se avisa de que se pierde.
+  if(!_quitarConCola(_colaLleva("bio", function(k){ return k.split("|").pop() === String(sid); }), mias.some(r => !r.synced), "el análisis «"+nombre+"»", false,
+    "¿Borrar «"+nombre+"» ("+mias.length+" muestra(s)) del "+ses.fecha+"?\nSe borra también su reporte y sus imágenes (gel y curvas).\nNo elimina lo ya enviado a Google Sheets.")) return;
   _bioSave(list.filter(r => !(r && r.data && r.data.sid === sid)));
-  const all = _bioSesAll(); delete all[sid]; _bioSesSave(all);
+  const all = _bioSesAll(); delete all[sid]; delete _bioSesMem[sid];
+  if(!_bioSesSave(all)) _bioSesMem[sid] = null;   // sin espacio: el borrado se recuerda en memoria (si no, reaparecería desde lo guardado)
   try{ bioRptDelSes(sid); }catch(_){}
   delete _bioGridExtra[sid];
   if(_bioSid === sid) _bioSid = null;
@@ -22284,8 +22582,8 @@ function _bioSesEnBlanco(sid){
    empezar otro sin haber enviado el primero. */
 function bioNuevoAnalisis(){
   const fecha = bioGridFecha();
-  try{ saveBioGrid({ fecha:_bioRenderedFecha, sid:_bioSid, silent:true, noRender:true }); }catch(_){}
-  if(_bioSesEnBlanco(bioSidActivo(fecha))){
+  if(!_bioGridSePuedeDejar({ fecha:_bioRenderedFecha, sid:_bioSid })) return;   // T6.4 · con lo de pantalla sin guardar no está «en blanco»
+  if(_bioSesEnBlanco(bioSidActivo(fecha)) && !_collectBioGrid().length){
     toast("Esta grilla ya está en blanco: pega aquí la tanda siguiente","info",3000);
     return;
   }
@@ -22298,7 +22596,7 @@ function bioNuevoAnalisis(){
 function bioSesChange(sel){
   const sid = sel && sel.value;
   if(!sid || sid === _bioSid) return;
-  try{ saveBioGrid({ fecha:_bioRenderedFecha, sid:_bioSid, silent:true, noRender:true }); }catch(_){}
+  if(!_bioGridSePuedeDejar({ fecha:_bioRenderedFecha, sid:_bioSid })){ sel.value = _bioSid; return; }   // T6.4
   _bioSid = sid;
   renderBiomol();
 }
@@ -22436,8 +22734,8 @@ function _bioHistBlock(curFecha, preList, curSid){
 function bioVerSes(sid){
   const ses = bioSes(sid);
   if(!ses){ toast("Ese análisis ya no existe","info",2500); return; }
-  // Persiste lo no guardado de lo que está EN PANTALLA antes de cargar otro análisis.
-  try{ saveBioGrid({ fecha:_bioRenderedFecha, sid:_bioSid, silent:true, noRender:true }); }catch(_){}
+  // Persiste lo no guardado de lo que está EN PANTALLA antes de cargar otro análisis (T6.4: si no cabe, se pregunta).
+  if(!_bioGridSePuedeDejar({ fecha:_bioRenderedFecha, sid:_bioSid })) return;
   const el = document.getElementById("bio-grid-fecha");
   if(el) el.value = ses.fecha;
   _bioSid = sid;
@@ -22446,19 +22744,31 @@ function bioVerSes(sid){
 // Cambio de día desde el selector de fecha: mismo commit anti-pérdida antes de
 // re-renderizar el día nuevo (antes el onchange llamaba a renderBiomol() directo
 // y descartaba lo tecleado/pegado sin guardar).
+/* T6.4 (revisión del 15-11; pauta del 24-11) · ANTES DE DEJAR LA GRILLA DE BIOMOL. Sin espacio, cambiar de día, de análisis o de pestaña
+   repintaba y borraba lo tecleado mientras el aviso decía «sigue en pantalla». Ahora, como en Maduración (A7): si no cabe, se pregunta.
+   Devuelve true para seguir. */
+const BIO_GRID_SIN_ESPACIO = "⚠ No hay espacio en este equipo para guardar lo tecleado en la grilla de Biomol.\n\nAceptar = seguir y PERDERLO."
+  + "\nCancelar = quedarte aquí, con lo tecleado: ☁️ lo envía sin guardarlo, o libera espacio en ⚙ Config.";
+function _bioGridSePuedeDejar(opts){
+  let r = 0;
+  try{ r = saveBioGrid(Object.assign({ silent:true, noRender:true }, opts || {})); }catch(_){}
+  return r !== -1 || confirm(BIO_GRID_SIN_ESPACIO);
+}
 function bioFechaChange(){
   // 2026-11-14 (punto 46) · una fecha posterior a hoy no se elige (como en las grillas de Maduración).
   const _el = document.getElementById("bio-grid-fecha"), _fut = _el ? _fechaPosterior(_el.value) : "";
   if(_fut){ toast("⚠️ " + _fut.charAt(0).toUpperCase() + _fut.slice(1) + ": no se puede registrar.", "warn", 7000); _el.value = _bioRenderedFecha; return; }
-  try{ saveBioGrid({ fecha:_bioRenderedFecha, sid:_bioSid, silent:true, noRender:true }); }catch(_){}
+  if(!_bioGridSePuedeDejar({ fecha:_bioRenderedFecha, sid:_bioSid })){ if(_el) _el.value = _bioRenderedFecha; return; }   // T6.4
   _bioSid = null;                 // al cambiar de día se entra por su primer análisis
   renderBiomol();
 }
 function clearAllBio(){
   const list = _bioRaw();
   if(list.length === 0){ toast("El historial ya está vacío","info",2000); return; }
-  if(!confirm("¿Borrar TODAS las "+list.length+" muestra(s) locales del historial Biomol (48 h)?\nNo afecta a lo ya enviado a Google Sheets.")) return;
+  if(!_quitarConCola(_colaLleva("bio", function(){ return true; }), list.some(r => r && !r.synced), "el historial de Biomol", false,
+    "¿Borrar TODAS las "+list.length+" muestra(s) locales del historial Biomol (48 h)?\nNo afecta a lo ya enviado a Google Sheets.")) return;   // T6.6
   _bioSave([]);
+  _bioSesMem = {};
   _bioSesSave({});
   _bioGridExtra = {};
   _bioSid = null;
@@ -22558,7 +22868,9 @@ const BIO_NIVELES = [
   { max: Infinity, n: "Alto"  }
 ];
 function bioNivelCopias(v){
-  const s = String(v == null ? "" : v).trim().replace(",", ".");
+  // T6.12 (pauta 24-11) · «1.500» (punto de miles) son 1500 copias, no 1,5.
+  const s0 = String(v == null ? "" : v).trim();
+  const s = /^\d{1,3}(?:\.\d{3})+$/.test(s0) ? s0.replace(/\./g, "") : s0.replace(",", ".");
   if(!s) return "";
   const num = Number(s);
   if(!isFinite(num) || num <= 0) return "";       // "N/A", texto suelto, 0 o negativo
@@ -23152,7 +23464,9 @@ function renderBiomol(){
   // columnas sin obligar a guardar antes). Se consume una vez y se limpia.
   const enCurso = _bioPintarCon; _bioPintarCon = null;
   const datosDe = (fila) => {
-    if(enCurso && enCurso[String(fila)]) return enCurso[String(fila)];
+    /* T6.2 (revisión del 15-11; pauta del 24-11) · repintando con lo de PANTALLA, una fila que no viene es una fila VACÍA en
+       pantalla (el analista la vació): antes volvía con lo guardado y, al guardar o enviar, la hoja recuperaba la fila quitada. */
+    if(enCurso) return enCurso[String(fila)] || {};
     const r = byFila[String(fila)];
     return (r && r.data) || {};
   };
@@ -23447,6 +23761,7 @@ function astEstadioChange(){
    que se guarde, se envíe o se vacíe el formulario: así reintentar ☁️ corrige SU fila en la hoja en vez de añadir otra. */
 let _astIdSinGuardar = null;
 function _persistAst(opts){
+  if(_avisoNumerosMalos(_numerosMalos("#fp-ast"), "No se guardó ni se envió")) return null;   // F5 (T6.7)
   const data = collectAst();
   if(!validateAst(data)) return null;
   { const _fut = _fechaPosterior(data.fecha); if(_fut){ toast("⚠️ As Técnico: " + _fut + ". No se guardó ni se envió: corrígela.", "warn", 7000); return null; } }   // punto 46
@@ -23474,12 +23789,15 @@ function _persistAst(opts){
     }
     _astEditing = null;
   }
+  /* T6.10 (revisión del 15-11; pauta del 24-11) · el registro que se editaba ya no está (la purga se lo llevó mientras tanto): se guarda
+     con SU MISMO ID, que es el de su fila en la hoja. Con uno nuevo, la hoja acababa con la fila vieja y otra corregida. */
+  const _idEditado = (editingId && list.findIndex(r => r.id === editingId) < 0) ? editingId : null;
   if(list.length >= AST_MAX){
     toast("Historial lleno ("+AST_MAX+" registros). Borra alguno antes de agregar más.","warn",4500);
     return null;
   }
   const entry = {
-    id: _astIdSinGuardar || (Date.now().toString(36) + Math.random().toString(36).slice(2,6)),
+    id: _idEditado || _astIdSinGuardar || (Date.now().toString(36) + Math.random().toString(36).slice(2,6)),
     ts: Date.now(),
     synced: false,
     syncedAt: null,
@@ -23563,7 +23881,9 @@ function cancelAstEdit(){
 function deleteAstRecord(id){
   const r = loadAst().find(x => x.id === id);
   if(!r){ toast("Registro no encontrado","warn"); return; }
-  if(!confirm("¿Eliminar este registro del historial?\nNo afecta a lo ya enviado a Google Sheets.")) return;
+  // T6.6 (pauta 24-11) · decía «no afecta a lo ya enviado» también de lo NO enviado, y lo quitaba de la cola de hecho.
+  if(!_quitarConCola(_colaLleva("ast", function(k){ return k === String(id); }), !r.synced, "este registro", false,
+    "¿Eliminar este registro del historial?\nNo afecta a lo ya enviado a Google Sheets.")) return;
   removeAstById(id);
   if(_astEditing === id) _astEditing = null;
   renderAst();
@@ -24326,7 +24646,7 @@ function _scoreActual(){
   }catch(_){ _scoreModel = _scoreNuevo(); }
   return _scoreModel;
 }
-function _scoreGuardarBorrador(){ _lsSet(SCORE_DRAFT_KEY, JSON.stringify(_scoreActual())); }
+function _scoreGuardarBorrador(){ if(!_lsSet(SCORE_DRAFT_KEY, JSON.stringify(_scoreActual()))) _avisoSinSitio("el borrador del Score"); }   // T6.9
 function scorePick(k, pts){
   const m = _scoreActual();
   const t = m.tanques[_scoreTq] || (m.tanques[_scoreTq] = {});
@@ -24475,6 +24795,15 @@ function _scoreEnviados(rec){
   const ya = Array.isArray(rec.enviados) ? rec.enviados.slice() : [];
   // Enviada (también la que la cola dio por entregada, que no pasa por syncAllPendingScore): sus tanques completos están en la hoja.
   if((rec.synced || rec.syncedAt) && rec.data) scoreFilas(rec.data).forEach(function(f){ if(ya.indexOf(f[5]) === -1) ya.push(f[5]); });   // f[5]: Tanque
+  /* T6.3 (revisión del 15-11; pauta del 24-11) · y lo que ESPERA EN LA COLA (cualquier versión suya, llave id@ts) llegará: sus tanques
+     cuentan como enviados, para que una corrección los anule. Antes quedaban vivos en la hoja junto a los corregidos. */
+  const _pre = String(rec.id) + "@";
+  _loadSyncQueue().forEach(function(it){
+    const m = it && it.mark;
+    if(!m || m.kind !== "score" || !Array.isArray(m.keys) || !m.keys.some(function(k){ return String(k).indexOf(_pre) === 0; })) return;
+    const tq = SCORE_HEADERS.indexOf("Tanque");
+    ((it.payload && it.payload.rows) || []).forEach(function(f){ const t = f && f[tq]; if(t !== undefined && t !== "" && ya.indexOf(t) === -1) ya.push(t); });
+  });
   return ya;
 }
 function _scoreAnulacion(d, tq, motivo){
@@ -25071,8 +25400,8 @@ function _mntTrabActual(){
   if(!_mntTrab) _mntTrab = _mntBorrador(MNT_TRAB_DRAFT_KEY, function(){ return true; }, _mntTrabNuevo);
   return _mntTrab;
 }
-function _mntGuardarRonda(){ _lsSet(MNT_RONDA_DRAFT_KEY, JSON.stringify(_mntRondaActual())); }
-function _mntGuardarTrab(){ _lsSet(MNT_TRAB_DRAFT_KEY, JSON.stringify(_mntTrabActual())); }
+function _mntGuardarRonda(){ if(!_lsSet(MNT_RONDA_DRAFT_KEY, JSON.stringify(_mntRondaActual()))) _avisoSinSitio("el borrador de la ronda de Mantenimiento"); }   // T6.9
+function _mntGuardarTrab(){ if(!_lsSet(MNT_TRAB_DRAFT_KEY, JSON.stringify(_mntTrabActual()))) _avisoSinSitio("el borrador del trabajo de Mantenimiento"); }
 /* 2026-11-15 (punto 23 de la pauta del 12-11; usuario: «Que siga al reloj») · LA FICHA SIGUIENTE NACÍA CON LA FECHA Y HORA DEL GUARDADO
    ANTERIOR. Al guardar, _mntRegistrar deja ya preparada la siguiente con la fecha (y en la ronda, la hora) de ESE momento; la ronda
    siguiente, hecha horas o días después, salía con ellas si nadie las cambiaba. Ahora, al pintarla, una ficha EN BLANCO toma las de
@@ -25478,9 +25807,17 @@ const AUD_COLS_FICHA = {
 
 /* ── Las reglas (puras) ─────────────────────────────────── */
 // Una cantidad de larvas es un ENTERO: se quitan separadores («6,300,000», «6.300.000» o «6 300 000» son lo mismo).
+/* T6.11 (revisión del 15-11; pauta del 24-11, usuario: «Puntos de miles sí, decimales no») · antes se quitaba TODO lo que no era un
+   dígito: «1,5» → 15, «2.5» → 25, «6.300.000,00» → 630 000 000. Ahora: «6.300.000» = 6 300 000 (y «…,00», con ceros, también); una
+   cifra con decimales de verdad («1,5», «2.5») da NaN y la validación la rechaza. */
 function audEntero(v){
-  const s = String(v == null ? "" : v).replace(/[^\d]/g, "");
-  return s === "" ? "" : Number(s);
+  const s = String(v == null ? "" : v).replace(/\s+/g, "");
+  if(s === "") return "";
+  if(/^\d+$/.test(s)) return Number(s);
+  if(/^\d{1,3}([.,])\d{3}(?:\1\d{3})*$/.test(s)) return Number(s.replace(/[.,]/g, ""));   // miles: «6.300.000», «6,300,000», «1.500»
+  const m = /^(\d{1,3}(?:([.,])\d{3})*|\d+)([.,])(\d{1,2})$/.exec(s);                    // con decimales: «6.300.000,00», «1,5», «2.5»
+  if(m && m[3] !== m[2] && !/[1-9]/.test(m[4])) return Number(m[1].replace(/[.,]/g, ""));   // sólo ceros detrás: es entero
+  return NaN;
 }
 // PL/g, toneladas y porcentajes admiten decimales, con coma o punto.
 function audDecimal(v){
@@ -25554,6 +25891,8 @@ function audValidar(d){
     if(!fecha(c.fecha) || !c.modulo || !_audTq(c.tanque) || !(audEntero(c.cantidad) > 0))
       err.push(n + ": faltan fecha, módulo, tanque o cantidad");
     const x = audDecimal(c.plg); if(c.plg !== "" && c.plg != null && !(x > 0)) err.push(n + ": PL/g fuera de rango");
+    // F5 (auditoría de B) · la facturada y las tinas son ENTEROS: con decimales se rechazan (audEntero da NaN), no se envían vacías.
+    ["facturada", "tinas"].forEach(function(kk){ if(c[kk] !== "" && c[kk] != null && Number.isNaN(audEntero(c[kk]))) err.push(n + ": " + (kk === "tinas" ? "las tinas" : "la facturada") + " lleva decimales («" + c[kk] + "»): tiene que ser un entero"); });
     const k = audRowId("cosechas", m, c); if(vistos.has(k)) err.push(n + ": esa partida del tanque ya está"); vistos.add(k);
   });
   return err;
@@ -25707,7 +26046,7 @@ function _audActual(){
   }catch(_){ _audModel = _audNueva(); }
   return _audModel;
 }
-function _audGuardarBorrador(){ _lsSet(AUD_DRAFT_KEY, JSON.stringify(_audActual())); }
+function _audGuardarBorrador(){ if(!_lsSet(AUD_DRAFT_KEY, JSON.stringify(_audActual()))) _avisoSinSitio("el borrador de la Auditoría"); }   // T6.9
 // Los campos de la cabecera (corrida, módulo, registrado por): guardan sin repintar (perderían el foco).
 function audCampo(el){
   const k = el && el.getAttribute("data-ak");
@@ -26810,20 +27149,35 @@ function trasSellarUbicacion(idx){
     return;
   }
   if(estado) estado.textContent = "Buscando ubicación…";
+  /* T7.10 (revisión del 15-11; pauta del 24-11) · el GPS tarda: si entretanto la ficha se repintó o se pasó a otra parada, `box` quedaba
+     suelto del DOM y la ubicación se perdía. Al llegar se busca la parada DE NUEVO; si no está en pantalla, se escribe en el modelo. */
+  // …y por su RID, no por su posición (auditoría de B): si entretanto se QUITA una parada, los índices se corren y la ubicación caería
+  // en otra. Sin rid, sólo si el número de paradas no cambió; si la parada ya no existe, no se escribe en ninguna.
+  const _revs0 = (_trasModel && Array.isArray(_trasModel.revisiones)) ? _trasModel.revisiones : [];
+  const _rid = _revs0[idx] && _revs0[idx].rid, _n0 = _revs0.length;
+  const sellar = (campos, txt) => {
+    const revs = (_trasModel && Array.isArray(_trasModel.revisiones)) ? _trasModel.revisiones : [];
+    const j = _rid ? revs.findIndex(r => r && r.rid === _rid) : (revs.length === _n0 ? idx : -1);
+    if(j < 0){ toast("La parada que se selló ya no está: su ubicación no se guardó.","warn",5000); return; }
+    const b = document.querySelector('#fp-traslado .tras-rev[data-rev="'+j+'"]');
+    if(b){
+      Object.keys(campos).forEach(k => { const el = b.querySelector('[data-k="'+k+'"]:not([data-cam])'); if(el) el.value = campos[k]; });
+      const e = b.querySelector('[data-geo-estado]'); if(e && txt) e.textContent = txt;
+    } else if(revs[j]){
+      Object.assign(revs[j], campos);
+    }
+    _trasMarkDirty();
+  };
   navigator.geolocation.getCurrentPosition(
     (pos) => {
       const c = pos.coords || {};
       // ⚠ NADA de sanitizeStr aquí: la longitud es negativa y quedaría invertida.
-      set("lat", c.latitude);
-      set("lon", c.longitude);
-      set("precision", Math.round(c.accuracy || 0));
-      set("ubicacion", Number(c.latitude).toFixed(6) + ", " + Number(c.longitude).toFixed(6));
-      if(estado) estado.textContent = "Ubicación sellada (±" + Math.round(c.accuracy || 0) + " m).";
-      _trasMarkDirty();
+      sellar({ lat: c.latitude, lon: c.longitude, precision: Math.round(c.accuracy || 0),
+        ubicacion: Number(c.latitude).toFixed(6) + ", " + Number(c.longitude).toFixed(6) }, "Ubicación sellada (±" + Math.round(c.accuracy || 0) + " m).");
     },
     (err) => {
       // Sin señal en carretera es lo NORMAL: se registra y se sigue. Jamás bloquea.
-      set("ubicacion", "sin señal");
+      sellar({ ubicacion: "sin señal" }, "");
       if(estado) estado.textContent = "Hora sellada. Sin ubicación (" + trasTxt(err && err.message ? err.message : "no disponible") + ").";
       toast("Hora sellada. No se pudo obtener la ubicación; el Lugar se registra a mano.","warn",4500);
     },
@@ -27913,12 +28267,24 @@ function trasHistCerrar(){
 
 /* Abre OTRO viaje en la ficha. ⚠ Repinta, así que lo que estuviera tecleado y sin
    guardar se perdería: se pregunta antes y se ofrece guardarlo. */
+/* JSON con las claves ordenadas a todos los niveles: dos objetos con el mismo contenido dan la misma cadena. */
+function _jsonOrdenado(v){
+  const ord = (x) => Array.isArray(x) ? x.map(ord) : (x && typeof x === "object") ? Object.keys(x).sort().reduce((o, k) => { o[k] = ord(x[k]); return o; }, {}) : x;
+  return JSON.stringify(ord(v));
+}
 function trasHistRevisar(id){
   const list = loadTras();
   const rec = list.find(r => r && String(r.id) === String(id));
   if(!rec){ toast("Ese traslado ya no está en el dispositivo","warn",4000); trasHistAbrir(); return; }
   if(String(id) === String(_trasViajeActivo)){ trasHistCerrar(); return; }
-  if(_trasFormDirty){
+  /* T7.2 (revisión del 15-11; pauta del 24-11) · _trasFormDirty se apaga en cada repintado interno (añadir camión, pasar de
+     parada, marcar un insumo…): tras uno de ellos, «Revisar» cambiaba de viaje en silencio y lo tecleado se perdía. Se mira
+     también si lo de pantalla difiere de lo GUARDADO (como trasRevSinGuardar). */
+  let _trasSucio = _trasFormDirty;
+  if(!_trasSucio){
+    try{ const p = collectTraslado(), g = (trasRegistroActivo() || {}).data || null; _trasSucio = trasTieneDatos(p) && _jsonOrdenado(p) !== _jsonOrdenado(g); }catch(_){}   // con las claves ORDENADAS: la pantalla y lo guardado no las traen en el mismo orden (auditoría de B)
+  }
+  if(_trasSucio){
     const seguir = confirm("El traslado abierto tiene cambios SIN guardar.\n\n"
       + "Aceptar = guardarlos y abrir el otro.\nCancelar = quedarse donde estás.");
     if(!seguir) return;
@@ -28407,6 +28773,12 @@ function trasLimpiarRevision(i){
   // parada distinta. Sin esto, vaciar la parada 2 de un viaje ya sincronizado le
   // daría una identidad nueva y dejaría sus filas viejas huérfanas en la hoja.
   if(revs[i] && revs[i].rid) vacia.rid = revs[i].rid;
+  /* T7.3 (revisión del 15-11; pauta del 24-11) · vaciar una parada YA enviada no mandaba nada: la hoja conservaba la hora, el lugar
+     y las mediciones borradas, con «✅ Sincronizado». Sus filas se apagan como al quitar la parada (_trasSacarRevision); si se vuelve
+     a medir antes de enviar, lo vivo no se apaga (buildTrasPayload mira vivos). */
+  if(revs[i] && revs[i].rid) trasCamiones(_trasAsegurarIds(data)).forEach(cam => {
+    if(cam && cam.cid) _trasOlvidar(data, _trasSufijos([cam.cid], [revs[i].rid], trasTinasEnUso(cam)));
+  });
   revs[i] = vacia;
   data.revisiones = revs;
   _trasRepintar(data);
@@ -28553,6 +28925,8 @@ function downloadTrasladoPDF(){
    refrescan el rótulo de estado y las marcas del selector. */
 function trasGuardarLocal(opts){
   const callado = !!(opts && opts.callado);
+  // F5 (T7.9) · lo que el navegador no entiende (O₂, temperatura, salinidad…) no se guarda vacío: se dice SIEMPRE, también en silencio.
+  if(_avisoNumerosMalos(_numerosMalos("#fp-traslado"), "No se guardó")) return false;
   const data = collectTraslado();
   if(!trasTieneDatos(data)){
     if(!callado) toast("Todavía no hay nada que guardar en este traslado","warn",3500);
@@ -29467,9 +29841,11 @@ function _labDescribir(d){
 function _labCambioDeClave(lista, nuevos, mismaSesion, clave){
   const n0 = nuevos.length ? nuevos[0].data : null;
   if(!n0 || !n0.sid) return { accion:"nada", previos:[] };
-  const kNueva = clave(n0);
+  /* T7.11 (revisión del 15-11; pauta del 24-11) · con VARIAS claves en el mismo análisis (p. ej. «Maduración · Despacho», una corrida
+     por fila), «lo de antes» es lo que tiene una clave que YA NO está entre las nuevas, no cualquiera distinta de la primera. */
+  const kNuevas = new Set(nuevos.map(function(r){ return clave(r.data); }));
   const previos = (lista || []).filter(function(r){
-    return r && r.data && r.data.sid === n0.sid && mismaSesion(r.data, n0) && clave(r.data) !== kNueva;
+    return r && r.data && r.data.sid === n0.sid && mismaSesion(r.data, n0) && !kNuevas.has(clave(r.data));
   });
   if(!previos.length) return { accion:"nada", previos:[] };
   const viejo = _labDescribir(previos[0].data), nuevo = _labDescribir(n0);
@@ -29490,6 +29866,7 @@ function _labCorregir(tipo, lista, previos, nuevos, clave, llave){
   const ya = new Set(anul.map(function(a){ return clave(a.data); }));
   const enCola = _labClavesEnCola(tipo);
   previos.forEach(function(r){
+    if(kNuevas.has(clave(r.data))) return;   // T7.11 · una clave que se vuelve a escribir no se anula
     if(!_labLlego(r, clave, enCola)) return;   // nunca salió: no hay nada que anular en la hoja (punto 5: ver _labLlego)
     const k = clave(r.data);
     if(ya.has(k)) return;
@@ -29657,6 +30034,9 @@ function loadMicDraft(){
   return def;
 }
 function saveMicDraft(d){ return _lsSet(MIC_DRAFT_KEY, JSON.stringify(d||{})); }   // true si quedó guardado (punto 13)
+/* T7.5 (revisión del 15-11; pauta del 24-11) · «➕ Fila», cambiar de formato, ocultar una columna o cambiar de tipo REPINTAN desde el
+   borrador: sin espacio para guardarlo, lo tecleado se borraba. Ahora, si no cabe, no se repinta y se dice. */
+function _labSinSitio(){ toast("⚠ Sin espacio en este equipo: no se puede hacer eso sin PERDER lo tecleado (no cabe su borrador). Envíalo con ☁️ o libera espacio en ⚙ Config (🧹).", "err", 8000); }
 
 // ── Recolección del borrador desde el DOM ──────────────
 function collectMicDraft(){
@@ -29792,10 +30172,10 @@ function saveMicHidden(fmtKey, set){
   try{ const o = JSON.parse(localStorage.getItem(MIC_HIDCOLS_KEY)||"{}"); o[fmtKey] = Array.from(set); localStorage.setItem(MIC_HIDCOLS_KEY, JSON.stringify(o)); }catch(_){}
 }
 function micToggleCol(fmtKey, key){
+  const draft = collectMicDraft(); if(!saveMicDraft(draft)){ _labSinSitio(); return; }   // no perder lo escrito (T7.5: si no cabe, nada cambia)
   const hid = loadMicHidden(fmtKey);
   if(hid.has(key)) hid.delete(key); else hid.add(key);
   saveMicHidden(fmtKey, hid);
-  const draft = collectMicDraft(); saveMicDraft(draft);   // no perder lo escrito
   renderMicNuevo();
 }
 // Celdas editables/auto VISIBLES de una fila, en orden de columna (salta ocultas).
@@ -30012,7 +30392,7 @@ function renderMicNuevo(){
 // Derivado de los registros guardados (sobrevive a re-render y recarga).
 function _micLastSavedText(meta){
   const recs = _micRaw().filter(r => r.data && r.data.fechaMuestreo === meta.fechaMuestreo &&
-    (!meta.corrida || String(r.data.corrida) === String(meta.corrida)));
+    (!meta.corrida || String(r.data.corrida) === String(meta.corrida)) && (!meta.sid || r.data.sid === meta.sid));   // T7.7 · de ESTE análisis
   if(!recs.length) return "○ Sin guardar localmente";
   const maxTs = Math.max.apply(null, recs.map(r => r.ts || 0));
   const allSynced = recs.every(r => r.synced);
@@ -30042,13 +30422,13 @@ function calHdrFill(key, val){ _gridHdrFill("cal", key, val); }
 
 // Cambia el formato visible sin perder lo escrito (lo persiste en el borrador).
 function micFmtChange(val){
-  const draft = collectMicDraft();
+  const antes = (loadMicDraft() || {}).activeFmt, draft = collectMicDraft();   // el de ANTES: collect ya lee el selector cambiado
   draft.activeFmt = val;
-  saveMicDraft(draft);
+  if(!saveMicDraft(draft)){ _labSinSitio(); const sel=document.getElementById("mic-fmt-sel"); if(sel && antes) sel.value=antes; return; }   // T7.5 · sin repintar; el selector vuelve
   renderMicNuevo();
 }
 function micAddRow(fmtKey){
-  const draft = collectMicDraft(); saveMicDraft(draft);
+  const draft = collectMicDraft(); if(!saveMicDraft(draft)){ _labSinSitio(); return; }
   const drows = (draft.sections[fmtKey] && draft.sections[fmtKey].rows) ? draft.sections[fmtKey].rows.length : 0;
   const cur = Math.max(MIC_DEFAULT_ROWS + (_micExtra[fmtKey]||0), drows);
   if(cur >= MIC_MAX_ROWS){ toast("Máximo "+MIC_MAX_ROWS+" filas","info",2500); return; }
@@ -30407,7 +30787,8 @@ function micDeleteSession(k){
   // Sheets NO se toca: el historial local es un registro de trabajo independiente.
   const list = _micRaw(); const rs = list.filter(r=> micSessionKey(r.data) === k);
   if(!rs.length) return;
-  if(!confirm("¿Eliminar esta sesión del historial local ("+rs.length+" muestra(s))?\nSolo se borra del sistema; lo ya enviado a Google Sheets NO se elimina.")) return;
+  if(!_quitarConCola(_colaLleva("mic", function(x){ return x === k; }), rs.some(r => !r.synced), "esta sesión", true,
+    "¿Eliminar esta sesión del historial local ("+rs.length+" muestra(s))?\nSolo se borra del sistema; lo ya enviado a Google Sheets NO se elimina.")) return;   // T7.8
   _micSave(list.filter(r=> micSessionKey(r.data) !== k));
   const _fuera = _labRetirarAnulDe("mic", rs, micSessionKey, function(a, b){ return a.departamento === b.departamento && a.formato === b.formato; });   // punto 5
   renderMicHist(); updateDots(); updateSyncUI(); buildGrid();
@@ -30422,7 +30803,7 @@ function renderMicFactores(){
   const blocks = Object.keys(MIC_DR_BASE).map(ak=>{
     const rows = Object.keys(MIC_DR_BASE[ak]).map(pk=>{
       const r = (F[ak] && F[ak][pk]) || {};
-      const inp = (field, w)=> `<input type="number" class="pinp" value="${r[field]!=null?r[field]:""}" onchange="micFactorSet('${ak}','${pk}','${field}',this.value)" step="any" min="0" placeholder="—" style="width:${w}px">`;
+      const inp = (field, w)=> `<input type="number" class="pinp" value="${r[field]!=null?r[field]:""}" onchange="micFactorSet('${ak}','${pk}','${field}',(this.validity&&this.validity.badInput)?null:this.value)" step="any" min="0" placeholder="—" style="width:${w}px">`;
       // TODOS los parámetros muestran Mínimo/Leve/Moderado editables (incluidos
       // Enterobact./Levaduras/Bact.Rojas, antes "sin umbrales"). Si se dejan
       // vacíos, ese parámetro no se clasifica por color (solo registra el UFC).
@@ -30444,6 +30825,7 @@ function renderMicFactores(){
     <div class="fc-b"><div style="font-size:10.5px;color:var(--tx3);margin-bottom:8px">El conteo se multiplica por el <b>Factor</b>; el <b>UFC/mL</b> resultante se clasifica con los umbrales (Elevado ≥ Moderado). <b>Enterobact., Levaduras y Bact.Rojas</b> también aceptan umbrales: déjalos vacíos si aún no los tienes (no se clasifican). Se guarda automáticamente en este dispositivo al editar; el botón <b>Guardar factores</b> confirma el guardado.</div>${blocks}</div></div>`;
 }
 function micFactorSet(ak, pk, field, val){
+  if(val === null){ toast("⚠ Eso no es un número que se entienda: no se cambió nada. Corrígelo.","err",5000); return; }   // F5 (T4.3 del Lab)
   const F = loadMicFactors(); F[ak] = F[ak] || {}; F[ak][pk] = F[ak][pk] || {};
   const n = _labNum(val);
   if(val === "" || !isFinite(n)) delete F[ak][pk][field]; else F[ak][pk][field] = n;
@@ -30825,7 +31207,7 @@ function loadCalDraft(){
     return { meta:Object.assign({},def.meta,o.meta||{}), sections:o.sections||{}, activeFmt:o.activeFmt||"larv" }; } }catch(_){}
   return def;
 }
-function saveCalDraft(d){ _lsSet(CAL_DRAFT_KEY, JSON.stringify(d||{})); }
+function saveCalDraft(d){ return _lsSet(CAL_DRAFT_KEY, JSON.stringify(d||{})); }   // T7.5 · true si quedó guardado
 
 function collectCalDraft(){
   const prev = loadCalDraft();
@@ -31000,9 +31382,9 @@ function calRecalcSection(fmtKey){
 function loadCalHidden(fmtKey){ try{ const o=JSON.parse(localStorage.getItem(CAL_HIDCOLS_KEY)||"{}"); return new Set(Array.isArray(o[fmtKey])?o[fmtKey]:[]); }catch(_){ return new Set(); } }
 function saveCalHidden(fmtKey,set){ try{ const o=JSON.parse(localStorage.getItem(CAL_HIDCOLS_KEY)||"{}"); o[fmtKey]=Array.from(set); localStorage.setItem(CAL_HIDCOLS_KEY,JSON.stringify(o)); }catch(_){} }
 function calToggleCol(fmtKey,key){
+  const draft=collectCalDraft(); if(!saveCalDraft(draft)){ _labSinSitio(); return; }   // T7.5 · si no cabe, nada cambia
   const hid=loadCalHidden(fmtKey); if(hid.has(key)) hid.delete(key); else hid.add(key);
   saveCalHidden(fmtKey,hid);
-  const draft=collectCalDraft(); saveCalDraft(draft);
   renderCalNuevo();
 }
 function _calVisRow(tr){
@@ -31499,7 +31881,9 @@ function micTypeToggle(v){
   if(micTypeGet()===v) return;
   // Preserva lo tecleado en Nuevo análisis del tipo actual antes de cambiar.
   if(curTab==="micnuevo"){
-    try{ const cur=micTypeGet(); if(cur==="cal") saveCalDraft(collectCalDraft()); else if(cur==="pat") savePatDraft(collectPatDraft()); else saveMicDraft(collectMicDraft()); }catch(_){}
+    let _ok=true;
+    try{ const cur=micTypeGet(); _ok = cur==="cal" ? saveCalDraft(collectCalDraft()) : cur==="pat" ? savePatDraft(collectPatDraft()) : saveMicDraft(collectMicDraft()); }catch(_){ _ok=false; }
+    if(!_ok){ _labSinSitio(); return; }   // T7.5 · sin sitio para lo tecleado, no se cambia de tipo
   }
   micTypeSet(v);
   const t=curTab;
@@ -31561,9 +31945,9 @@ function renderCalNuevo(){
   calRecalcSection(activeFmt);
   fixupLabels(fp);
 }
-function calFmtChange(val){ const draft=collectCalDraft(); draft.activeFmt=val; saveCalDraft(draft); renderCalNuevo(); }
+function calFmtChange(val){ const antes=(loadCalDraft()||{}).activeFmt, draft=collectCalDraft(); draft.activeFmt=val; if(!saveCalDraft(draft)){ _labSinSitio(); const sel=document.getElementById("cal-fmt-sel"); if(sel && antes) sel.value=antes; return; } renderCalNuevo(); }   // T7.5
 function calAddRow(fmtKey){
-  const draft=collectCalDraft(); saveCalDraft(draft);
+  const draft=collectCalDraft(); if(!saveCalDraft(draft)){ _labSinSitio(); return; }
   const drows=(draft.sections[fmtKey]&&draft.sections[fmtKey].rows)?draft.sections[fmtKey].rows.length:0;
   const cur=Math.max(CAL_DEFAULT_ROWS+(_calExtra[fmtKey]||0), drows);
   if(cur>=CAL_MAX_ROWS){ toast("Máximo "+CAL_MAX_ROWS+" filas","info",2500); return; }
@@ -31635,7 +32019,7 @@ function saveCalLocal(){
 // Texto de referencia del último guardado local del análisis activo (Cal).
 function _calLastSavedText(meta){
   const recs = _calRaw().filter(r => r.data && r.data.fechaMuestreo === meta.fechaMuestreo &&
-    (!meta.corrida || String(r.data.corrida) === String(meta.corrida)));
+    (!meta.corrida || String(r.data.corrida) === String(meta.corrida)) && (!meta.sid || r.data.sid === meta.sid));   // T7.7
   if(!recs.length) return "○ Sin guardar localmente";
   const maxTs = Math.max.apply(null, recs.map(r => r.ts || 0));
   const allSynced = recs.every(r => r.synced);
@@ -31775,7 +32159,8 @@ function calDeleteSession(k){
   // Sheets NO se toca.
   const list=_calRaw(); const rs=list.filter(r=> calSessionKey(r.data)===k);
   if(!rs.length) return;
-  if(!confirm("¿Eliminar esta sesión del historial local ("+rs.length+" muestra(s))?\nSolo se borra del sistema; lo ya enviado a Google Sheets NO se elimina.")) return;
+  if(!_quitarConCola(_colaLleva("cal", function(x){ return x === k; }), rs.some(r => !r.synced), "esta sesión", true,
+    "¿Eliminar esta sesión del historial local ("+rs.length+" muestra(s))?\nSolo se borra del sistema; lo ya enviado a Google Sheets NO se elimina.")) return;   // T7.8
   _calSave(list.filter(r=> calSessionKey(r.data)!==k));
   const _fuera = _labRetirarAnulDe("cal", rs, calSessionKey, function(a, b){ return a.departamento === b.departamento && a.formato === b.formato; });   // punto 5
   renderCalHist(); updateDots(); updateSyncUI(); buildGrid();
@@ -31791,7 +32176,7 @@ function renderCalRangos(){
     { t:"Ensayo (antes / después)", keys:["sal_a","sal_d","ph_a","ph_d","calcio_a","calcio_d","magnesio_a","magnesio_d","potasio_a","potasio_d"] },
     { t:"Sulfato, Sulfuros y Cloro", keys:["sulfato","sulfuro","cl_libre","cl_total","cl_comb"] }
   ];
-  const inp=(pk,field,w)=>{ const r=R[pk]||{}; return `<input type="number" class="pinp" value="${r[field]!=null?r[field]:""}" onchange="calRangeSet('${pk}','${field}',this.value)" step="any" placeholder="—" style="width:${w}px">`; };
+  const inp=(pk,field,w)=>{ const r=R[pk]||{}; return `<input type="number" class="pinp" value="${r[field]!=null?r[field]:""}" onchange="calRangeSet('${pk}','${field}',(this.validity&&this.validity.badInput)?null:this.value)" step="any" placeholder="—" style="width:${w}px">`; };
   const blocks=groupDefs.map(g=>{
     const rows=g.keys.map(pk=>`<tr><td style="text-align:left;font-weight:600">${escapeHtml(CAL_PARAMS[pk]?CAL_PARAMS[pk].l:pk)}</td><td>${inp(pk,"min",90)}</td><td>${inp(pk,"max",90)}</td></tr>`).join("");
     return `<div class="fc" style="margin-bottom:12px"><div class="fc-h"><div class="fc-t">${escapeHtml(g.t)}</div></div>
@@ -31811,7 +32196,7 @@ function renderCalRangos(){
       const her = propio ? null : (R[pk]||{});
       const ph = her && her[field]!=null ? String(her[field]) : "—";
       const v = propio && propio[field]!=null ? propio[field] : "";
-      return `<input type="number" class="pinp" value="${v}" onchange="calFmtRangeSet('${fk}','${pk}','${field}',this.value)" step="any" placeholder="${escapeHtml(ph)}" style="width:${w}px">`;
+      return `<input type="number" class="pinp" value="${v}" onchange="calFmtRangeSet('${fk}','${pk}','${field}',(this.validity&&this.validity.badInput)?null:this.value)" step="any" placeholder="${escapeHtml(ph)}" style="width:${w}px">`;
     };
     const rows=fmt.params.map(pk=>{
       const est = declarado(pk) ? (R2[pk] ? "propio" : "sin rango") : "hereda";
@@ -31828,6 +32213,7 @@ function renderCalRangos(){
     <div class="fc-b"><div style="font-size:10.5px;color:var(--tx3);margin-bottom:8px">El valor medido se clasifica <b>verde</b> (dentro) o <b>rojo</b> (fuera). Si dejas <b>Mínimo y Máximo</b> vacíos, ese parámetro no se colorea (solo registro). Se guarda automáticamente al editar; el botón <b>Guardar rangos</b> confirma el guardado.</div>${blocks}${fmtBlocks}</div></div>`;
 }
 function calFmtRangeSet(fk, pk, field, val){
+  if(val === null){ toast("⚠ Eso no es un número que se entienda: no se cambió nada. Corrígelo.","err",5000); return; }   // F5 (T4.3 del Lab)
   const R=loadCalFmtRanges(); R[fk]=R[fk]||{};
   // Si el parámetro HEREDABA, el override arranca desde el rango general: así
   // editar solo el Máximo no borra en silencio el Mínimo que venía heredado.
@@ -31845,6 +32231,7 @@ function calRangosGuardar(){
   toast("✅ Rangos (Calidad de Agua) guardados","ok",2500);
 }
 function calRangeSet(pk, field, val){
+  if(val === null){ toast("⚠ Eso no es un número que se entienda: no se cambió nada. Corrígelo.","err",5000); return; }   // F5 (T4.3 del Lab)
   const R=loadCalRanges(); R[pk]=R[pk]||{};
   const n=_labNum(val);
   if(val===""||!isFinite(n)) delete R[pk][field]; else R[pk][field]=n;
@@ -32043,7 +32430,7 @@ function loadPatDraft(){
     return { meta:Object.assign({},def.meta,o.meta||{}), rows:Array.isArray(o.rows)?o.rows:[] }; } }catch(_){}
   return def;
 }
-function savePatDraft(d){ _lsSet(PAT_DRAFT_KEY, JSON.stringify(d||{})); }
+function savePatDraft(d){ return _lsSet(PAT_DRAFT_KEY, JSON.stringify(d||{})); }   // T7.5 · true si quedó guardado
 function collectPatDraft(){
   const prev=loadPatDraft();
   const meta=Object.assign({ fechaMuestreo:today(), fechaResultados:"", corrida:"", responsable:"", encabezado:"" }, prev.meta||{});
@@ -32231,7 +32618,7 @@ function renderPatNuevo(){
   fixupLabels(fp);
 }
 function patAddRow(){
-  const draft=collectPatDraft(); savePatDraft(draft);
+  const draft=collectPatDraft(); if(!savePatDraft(draft)){ _labSinSitio(); return; }
   const cur=Math.max(PAT_DEFAULT_ROWS+_patExtra, (draft.rows||[]).length);
   if(cur>=PAT_MAX_ROWS){ toast("Máximo "+PAT_MAX_ROWS+" filas","info",2500); return; }
   _patExtra=Math.min(PAT_MAX_ROWS-PAT_DEFAULT_ROWS, (cur-PAT_DEFAULT_ROWS)+PAT_ROW_STEP);
@@ -32245,7 +32632,7 @@ function patNuevoReset(){
 
 // ── Guardar / Sincronizar ──────────────────────────────
 function _patLastSavedText(meta){
-  const recs=_patRaw().filter(r=> r.data && r.data.fechaMuestreo===meta.fechaMuestreo && (!meta.corrida || String(r.data.corrida)===String(meta.corrida)));
+  const recs=_patRaw().filter(r=> r.data && r.data.fechaMuestreo===meta.fechaMuestreo && (!meta.corrida || String(r.data.corrida)===String(meta.corrida)) && (!meta.sid || r.data.sid===meta.sid));   // T7.7
   if(!recs.length) return "○ Sin guardar localmente";
   const maxTs=Math.max.apply(null, recs.map(r=>r.ts||0));
   const allSynced=recs.every(r=>r.synced);
@@ -32402,7 +32789,8 @@ function patDeleteSession(k){
   // Sheets NO se toca.
   const list=_patRaw(); const rs=list.filter(r=> patSessionKey(r.data)===k);
   if(!rs.length) return;
-  if(!confirm("¿Eliminar esta sesión del historial local ("+rs.length+" muestra(s))?\nSolo se borra del sistema; lo ya enviado a Google Sheets NO se elimina.")) return;
+  if(!_quitarConCola(_colaLleva("pat", function(x){ return x === k; }), rs.some(r => !r.synced), "esta sesión", true,
+    "¿Eliminar esta sesión del historial local ("+rs.length+" muestra(s))?\nSolo se borra del sistema; lo ya enviado a Google Sheets NO se elimina.")) return;   // T7.8
   _patSave(list.filter(r=> patSessionKey(r.data)!==k));
   const _fuera = _labRetirarAnulDe("pat", rs, patSessionKey, function(){ return true; });   // punto 5 (en Patología la sesión es sólo su número)
   renderPatHist(); updateDots(); updateSyncUI(); buildGrid();
@@ -32517,7 +32905,7 @@ function GAS(){
 // suite en rojo, y la propia prueba dice el sello nuevo. Por eso ?p=ver no puede mentir.
 // Para saber si el GAS desplegado es el del repo: ⚙ Config → Probar conexión, o abrir
 // la URL del Web App con ?p=ver y comparar con esta línea.
-const GAS_VERSION = "5007c3ce5249";
+const GAS_VERSION = "d0ce18f105a6";
 
 // ── LO QUE ESTE GAS SABE HACER (2026-09-14) ─────────────────────────
 // Va en ?p=ver junto al sello: es lo que un cliente tiene que saber ANTES de enviar. Un GAS que
@@ -33348,6 +33736,7 @@ function upsertRows(ws, newRows, isCtrl) {
       // aplica igual fmtData(..., isCtrl) sobre el tramo, que es de donde salía ya en el append.
       // (Sin comillas invertidas: este bloque viaja dentro de la plantilla GAS() y una sola la cierra.)
       porEscribir.push({ fila: entry.row, datos: merged });
+      data[entry.idx] = merged;   // T8.7 (pauta 24-11) · otra fila de la MISMA llave en este envío se fusiona con esto, no con lo viejo
       updated++;
 
     } else if (pendingMap[k2] !== undefined) {
@@ -34075,6 +34464,7 @@ function upsertMadRows(ws, newRows, keyCols, trovanCol, numCol, llave) {
       // B1 (2026-09-21) · la escritura se APARTA y se hace en bloque al final (ver escribirActualizadas_).
       // El Trovan a TEXTO y el "Número" a General siguen aplicándose: ahora sobre el tramo, no fila a fila.
       porEscribir.push({ fila: entry.row, datos: merged });
+      data[entry.idx] = merged;   // T8.7 (pauta 24-11) · como upsertAstRows: la siguiente de la misma llave parte de aquí
       updated++;
     } else if (pendingMap[k2] !== undefined) {
       var pi = pendingMap[k2];
@@ -34406,8 +34796,8 @@ function evReceive(obj) {
     // NO se aborta la subida (la foto queda guardada; solo no tendrá miniatura).
     try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (eSh) {}
     var url = file.getUrl();
-    _evLog(fecha, modulo, corrida, tanque, name, url, file.getId());
-    return { ok: true, url: url };
+    var anotada = _evLog(fecha, modulo, corrida, tanque, name, url, file.getId());
+    return { ok: true, url: url, anotada: anotada };
   } catch (err) {
     // Devuelve el motivo REAL (antes era genérico y ocultaba la causa). Lo más
     // común: la carpeta EV_FOLDER_ID no existe o no es accesible por la cuenta que
@@ -34449,7 +34839,8 @@ function _evLog(fecha, modulo, corrida, tanque, archivo, url, id) {
     var ws = ss.getSheetByName(EV_SHEET);
     if (!ws) { ws = ss.insertSheet(EV_SHEET); ws.appendRow(["Fecha", "Modulo", "Corrida", "Tanque", "Archivo", "URL", "FileId", "Hora"]); }
     ws.appendRow([fecha, modulo, corrida, tanque, archivo, url, id, new Date()]);
-  } catch (e) {}
+    return true;
+  } catch (e) { return false; }   // T8.6 (pauta 24-11) · ya no se traga: quien llama lo dice
 }
 // Página HTML del portal (servida por doGet). Sin backticks ni interpolación
 // del cliente; el cierre de script va escapado para no romper el archivo.
@@ -34490,7 +34881,7 @@ function evPortalPage(t, m) {
     + "var d=new Date(),z=function(n){return(n<10?'0':'')+n;};f.value=d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate());"
     + "function add(tx,c){var x=document.createElement('div');x.className='it '+(c||'');x.textContent=tx;log.appendChild(x);return x;}"
     + "function comp(file,cb){var im=new Image(),u=URL.createObjectURL(file);im.onload=function(){URL.revokeObjectURL(u);var mx=1600,w=im.width,hh=im.height;if(w>hh&&w>mx){hh=Math.round(hh*mx/w);w=mx;}else if(hh>=w&&hh>mx){w=Math.round(w*mx/hh);hh=mx;}var cv=document.createElement('canvas');cv.width=w;cv.height=hh;cv.getContext('2d').drawImage(im,0,0,w,hh);cb(cv.toDataURL('image/jpeg',0.75));};im.onerror=function(){cb(null);};im.src=u;}"
-    + "function up(list,i){if(i>=list.length){btn.disabled=false;btn.textContent='Subir';add('Listo ('+list.length+' foto/s). Puedes elegir mas.','ok');fi.value='';return;}var it=add('Subiendo '+(i+1)+'/'+list.length+'...');comp(list[i],function(durl){if(!durl){it.textContent='No se pudo procesar la foto '+(i+1);it.className='it er';up(list,i+1);return;}google.script.run.withSuccessHandler(function(r){if(r&&r.ok){it.textContent='Foto '+(i+1)+' subida';it.className='it ok';}else{it.textContent=((r&&r.error)||'Error')+' (foto '+(i+1)+')';it.className='it er';}up(list,i+1);}).withFailureHandler(function(){it.textContent='Fallo la foto '+(i+1)+' (revisa conexion)';it.className='it er';up(list,i+1);}).evReceive({token:EV_T,modulo:document.getElementById('m').value,fecha:f.value,corrida:document.getElementById('c').value,tanque:document.getElementById('t').value,dataB64:durl});});}"
+    + "function up(list,i){if(i>=list.length){btn.disabled=false;btn.textContent='Subir';add('Listo ('+list.length+' foto/s). Puedes elegir mas.','ok');fi.value='';return;}var it=add('Subiendo '+(i+1)+'/'+list.length+'...');comp(list[i],function(durl){if(!durl){it.textContent='No se pudo procesar la foto '+(i+1);it.className='it er';up(list,i+1);return;}google.script.run.withSuccessHandler(function(r){if(r&&r.ok){var na=(r.anotada===false);it.textContent='Foto '+(i+1)+(na?' subida a Drive, pero NO anotada en la hoja (no saldra en la galeria): avisa':' subida');it.className=na?'it er':'it ok';}else{it.textContent=((r&&r.error)||'Error')+' (foto '+(i+1)+')';it.className='it er';}up(list,i+1);}).withFailureHandler(function(){it.textContent='Fallo la foto '+(i+1)+' (revisa conexion)';it.className='it er';up(list,i+1);}).evReceive({token:EV_T,modulo:document.getElementById('m').value,fecha:f.value,corrida:document.getElementById('c').value,tanque:document.getElementById('t').value,dataB64:durl});});}"
     + "btn.onclick=function(){var fs=fi.files;if(!fs||!fs.length){alert('Elige al menos una foto');return;}if(!document.getElementById('c').value.trim()&&!confirm('Sin numero de corrida. Continuar?'))return;btn.disabled=true;btn.textContent='Subiendo...';log.innerHTML='';up(fs,0);};})();"
     + "<\\/script></body></html>";
   return HtmlService.createHtmlOutput(h)
@@ -34565,6 +34956,8 @@ function liberarEspacio(){
     + "Con red se vuelve a bajar sola. Sin red, hasta entonces, el reproductivo no podrá registrar traslados ni eventos.\n\n"
     + "Aceptar: borrarla. Cancelar: dejarla.") ? _soltarCopiaMatriz() : null;
   const hecho = [];
+  const _borr = _madBorrSoltarViejos(true);   // T3.2 (pauta 24-11)
+  if(_borr) hecho.push(_borr + " borrador(es) de formularios de Maduración de días pasados");
   if(r.grillas) hecho.push(r.grillas + " registro(s) enviados de Salas, Tanques y Zonas");
   if(r.historial) hecho.push(r.historial + " envío(s) del Historial");
   if(copia) hecho.push(copia + " (se vuelve a bajar cuando haga falta)");
@@ -35329,10 +35722,12 @@ function histEdit(id){
   closeHistMenu();
   const h = getHistEntry(curMod, id);
   if(!h){ toast("Registro no encontrado","warn"); return; }
+  if(_blancoEditado() && !confirm(BLANCO_SIN_ENVIAR)) return;   // T8.4
   // Carga en Blanco en lugar de sobrescribir la ficha activa.
   _blancoState = { ficha: h.ficha, histId: id, data: Object.assign({}, h.data) };
   selTab("blanco");
   renderBlanco();
+  try{ _blancoState.orig = collectBlanco(); }catch(_){}   // T8.4 · la forma recogida del registro intacto
   toast("📝 Registro cargado en Blanco · edita y sincroniza sin afectar las fichas del día","ok",5000);
 }
 
@@ -35912,6 +36307,22 @@ function _renderBlancoDespacho(fp, d, _tqn, tec, _corrida, fecha, lbl){
   // así el técnico puede corregir un registro histórico sin que se sobrescriban.
 }
 
+/* T8.4 (revisión del 15-11; pauta del 24-11) · las correcciones tecleadas en 📝 Blanco se perdían sin aviso: al volver a su pestaña
+   (se repintaba desde la copia ORIGINAL del Historial), al salir del módulo, al cargar otro registro o con «🗑 Vaciar». Ahora lo de
+   pantalla se toma al dejar la pestaña, y salir, cargar otro o vaciar con correcciones sin enviar PREGUNTA. «Editado» se compara con
+   lo que la ficha recogió al cargarse (_blancoState.orig), en la misma forma, para no preguntar por un registro intacto. */
+function _blancoTomarPantalla(){
+  if(!_blancoState || curTab !== "blanco") return;
+  try{ const d = collectBlanco(); if(d) _blancoState.data = Object.assign({}, _blancoState.data, d); }catch(_){}
+}
+function _blancoEditado(){
+  if(!_blancoState || !_blancoState.orig) return false;
+  _blancoTomarPantalla();
+  const actual = {};
+  Object.keys(_blancoState.orig).forEach(function(k){ actual[k] = _blancoState.data[k] == null ? "" : _blancoState.data[k]; });
+  return JSON.stringify(actual) !== JSON.stringify(_blancoState.orig);
+}
+const BLANCO_SIN_ENVIAR = "📝 Blanco tiene correcciones SIN ENVIAR: si sigues, se pierden.\n\nAceptar = seguir y perderlas.\nCancelar = quedarte, con lo tecleado (☁️ las envía).";
 function collectBlanco(){
   if(!_blancoState) return null;
   const fp = document.getElementById("fp-blanco");
@@ -35980,6 +36391,7 @@ async function syncBlanco(){
 }
 
 function clearBlanco(){
+  if(_blancoEditado() && !confirm(BLANCO_SIN_ENVIAR)) return;   // T8.4
   _blancoState = null;
   renderBlanco();
   toast("Blanco vaciado","ok",2000);
@@ -36082,7 +36494,7 @@ function exportBackup(){
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = _respaldoNombre = "fichas-larv-backup_" + today() + "_" + dump.count + "items.json";
+    a.download = _respaldoNombre = "fichas-larv-backup_" + today() + "_" + (function(d){ return ("0"+d.getHours()).slice(-2) + ("0"+d.getMinutes()).slice(-2) + ("0"+d.getSeconds()).slice(-2); })(new Date()) + "_" + dump.count + "items.json";
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
