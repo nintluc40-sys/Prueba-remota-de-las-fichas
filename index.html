@@ -170,6 +170,11 @@ body{overflow:hidden;display:flex;flex-direction:column;background:var(--surf);
 .mc.mc-mnt.sel{border-color:#94a3b8;background:rgba(148,163,184,.2);box-shadow:0 0 0 3px rgba(148,163,184,.22)}
 .mc.mc-mnt .mc-num{color:#cbd5e1;font-size:18px}
 .mc.mc-mnt .mc-lbl{color:rgba(148,163,184,.75)}
+.mc.mc-cam{background:rgba(251,146,60,.08);border-color:rgba(251,146,60,.3)}
+.mc.mc-cam:hover{border-color:rgba(251,146,60,.7)}
+.mc.mc-cam.sel{border-color:#fb923c;background:rgba(251,146,60,.2);box-shadow:0 0 0 3px rgba(251,146,60,.22)}
+.mc.mc-cam .mc-num{color:#fdba74;font-size:18px}
+.mc.mc-cam .mc-lbl{color:rgba(251,146,60,.8)}
 
 .pin-row{display:flex;align-items:center;gap:9px;margin-bottom:6px}
 .pin-in{
@@ -229,6 +234,10 @@ body{overflow:hidden;display:flex;flex-direction:column;background:var(--surf);
 .tb-badge.mnt{
   background:rgba(148,163,184,.18);border-color:rgba(148,163,184,.45);
   color:#cbd5e1;
+}
+.tb-badge.cam{
+  background:rgba(251,146,60,.18);border-color:rgba(251,146,60,.45);
+  color:#fdba74;
 }
 .tb-r{display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap}
 .spill-bar{
@@ -1018,6 +1027,7 @@ td.gridsel-cell{background:rgba(0,191,165,.18)!important;outline:1.5px solid var
     <div class="fp" id="fp-marea"></div>
     <div class="fp" id="fp-mntronda"></div>
     <div class="fp" id="fp-mnttrabajo"></div>
+    <div class="fp" id="fp-chequeador"></div>
     <div class="fp" id="fp-micnuevo"></div>
     <div class="fp" id="fp-michist"></div>
     <div class="fp" id="fp-micfact"></div>
@@ -1266,6 +1276,7 @@ const AST_MOD = 13;  // Módulo As Técnico
 const MIC_MOD = 14;  // Módulo Microbiología
 const BIO_MOD = 15;  // Módulo Biomol
 const MNT_MOD = 16;  // Módulo 🔧 Mantenimiento (2026-10-28)
+const CAM_MOD = 17;  // Módulo 🦐 Camaronera (2026-12-08): la ficha Chequeador
 // Evidencias por QR (Fase 1): carpeta raíz de Drive + token del portal. El
 // token se interpola al código GAS (GAS()) para que SIEMPRE coincidan sin
 // configuración manual. Cambiar ambos = re-desplegar el GAS.
@@ -1324,7 +1335,8 @@ const PINS = {
   13:"2020", // As Técnico
   14:"2121", // Microbiología
   15:"2023", // Biomol
-  16:"2024"  // 🔧 Mantenimiento (2026-10-28, usuario)
+  16:"2024", // 🔧 Mantenimiento (2026-10-28, usuario)
+  17:"2028"  // 🦐 Camaronera (2026-12-08): dentro de la ficha, cada chequeador entra con su NOMBRE (sin clave, ronda 5)
 };
 
 // ── Maduración: constantes globales ──
@@ -1480,6 +1492,7 @@ function isValidMod(m){
     (m === CIO_MOD || m === LAB_MOD || m === MAD_MOD ||
      m === AST_MOD || m === MIC_MOD || m === BIO_MOD ||
      m === MNT_MOD ||
+     m === CAM_MOD ||
      (m >= 1 && m <= MODS));
 }
 // ── True para el módulo Microbiología (Fase 1: Bacteriología) ──
@@ -1487,7 +1500,7 @@ function isMicMod(m){ return m === MIC_MOD; }
 // ── True for el módulo Biomol (diagnóstico molecular) ──
 function isBioMod(m){ return m === BIO_MOD; }
 // ── True para módulos de Larvicultura estándar (M01-M10 + CIO) ──
-function isStdMod(m){ return !isLabMod(m) && !isMadMod(m) && !isBioMod(m) && !isAstMod(m) && !isMicMod(m) && !isMntMod(m); }
+function isStdMod(m){ return !isLabMod(m) && !isMadMod(m) && !isBioMod(m) && !isAstMod(m) && !isMicMod(m) && !isMntMod(m) && !isCamMod(m); }
 // ── True for el módulo As Técnico (supervisión técnica) ──
 function isAstMod(m){ return m === AST_MOD; }
 
@@ -1571,6 +1584,7 @@ function isLabMod(m){ return m === LAB_MOD; }
 function isMadMod(m){ return m === MAD_MOD; }
 // ── True para el módulo 🔧 Mantenimiento (2026-10-28) ──
 function isMntMod(m){ return m === MNT_MOD; }
+function isCamMod(m){ return m === CAM_MOD; }
 
 /* ══════════════════════════════════════════
    HERENCIA PEREZOSA ENTRE FICHAS
@@ -1772,6 +1786,7 @@ function mLabel(m){
   if(m === MIC_MOD) return "Mic";
   if(m === BIO_MOD) return "Bio";
   if(m === MNT_MOD) return "Mnt";
+  if(m === CAM_MOD) return "Cam";
   return "M" + String(m).padStart(2,"0");
 }
 
@@ -2595,6 +2610,7 @@ function _autoguardadoTic(){
     if(isMadMod(curMod)){ try{ if(_madGridDirty) saveMadRecovery(); }catch(_){} return; }   // punto 13 · ídem
     // 🔧 Mantenimiento (2026-10-28): sus fichas se guardan al instante en su borrador; no hay paneles estándar que respaldar.
     if(isMntMod(curMod)) return;
+    if(isCamMod(curMod)) return;   // 🦐 Camaronera (2026-12-08): su borrador de encuesta se guarda al teclear
     _respaldarFichasStd();
 }
 /* El respaldo de las fichas estándar (y la de Lab. Algas). 2026-11-12 (punto 1) · sacado del autoguardado para que «← Cambiar módulo»
@@ -4077,6 +4093,8 @@ async function _syncAllCuerpo(){
   }
   // 🔧 Mantenimiento (2026-10-28): sus rondas y sus trabajos, cada uno a su hoja.
   if(isMntMod(curMod)){ await syncAllPendingMnt(); return; }
+  // 🦐 Camaronera (2026-12-08): cada acción va al GAS en el momento y con clave; una encuesta sin enviar se manda desde su ficha.
+  if(isCamMod(curMod)){ if(camPendientes()) toast("La encuesta sin enviar se manda desde la ficha, con ☁️ Guardar encuesta", "info", 5000); return; }
   if(!syncRateOk()) return;
 
   const url = gasUrl();
@@ -4618,6 +4636,13 @@ function buildGrid(){
     <div class="mc-lbl">Mantenim.</div>
     <span class="mc-dot"></span>
   </div>`;
+  // 🦐 Camaronera tile (2026-12-08) — el punto avisa de encuestas tecleadas sin enviar en este dispositivo.
+  const camCls = camPendientes() ? "pend" : "";
+  h += `<div class="mc mc-cam ${camCls}" id="mc17" onclick="pickMod(17)">
+    <div class="mc-num">🦐</div>
+    <div class="mc-lbl">Camaronera</div>
+    <span class="mc-dot"></span>
+  </div>`;
   // Guarda: el contenedor puede no estar en el DOM. En el proyecto Vite ocurre al
   // cargar el motor y salir de la vista Registros antes de que termine; en el
   // monolito, si algo repinta antes de que exista la rejilla. Sin ella, asignar
@@ -4683,6 +4708,7 @@ function enter(){
    : curMod === MIC_MOD ? " mic"
    : curMod === BIO_MOD ? " bio"
    : curMod === MNT_MOD ? " mnt"
+   : curMod === CAM_MOD ? " cam"
    : "");
   curTab = isLabMod(curMod) ? "algas"
          : isMadMod(curMod) ? "ingreso"   /* decisión del usuario, 2026-09-08 */
@@ -4690,6 +4716,7 @@ function enter(){
          : isAstMod(curMod) ? "ast"
          : isMicMod(curMod) ? "micnuevo"
          : isMntMod(curMod) ? "mntronda"
+         : isCamMod(curMod) ? "chequeador"
          : "calidad";
   if(isMadMod(curMod)){ try{ _madLimpiezaDeEspacio(); }catch(_){} }   // 🧹 2026-11-03 · antes de pintar: las grillas salen de estas listas
   buildTabs();
@@ -4790,6 +4817,8 @@ const BIO_TABS      = ["biomol","fotos"];
 const AST_TABS      = ["ast","traslado","score","auditoria","marea","fotos"];
 // Tabs del módulo 🔧 Mantenimiento (2026-10-28) — la ronda de lecturas y los trabajos
 const MNT_TABS      = ["mntronda","mnttrabajo"];
+// Tabs del módulo 🦐 Camaronera (2026-12-08) — la ficha del chequeador
+const CAM_TABS      = ["chequeador"];
 // Rendered as [id, icon, label]
 const TAB_META = {
   calidad:  ["🔬","Calidad Larvaria"],
@@ -4824,6 +4853,7 @@ const TAB_META = {
   marea:    ["🌊","Mareas"],
   mntronda: ["📋","Ronda"],
   mnttrabajo: ["🔧","Trabajo"],
+  chequeador: ["🦐","Chequeador"],
   blanco:   ["📝","Blanco"],
   insalgas: ["🧪","Insumos"],
   micnuevo: ["🧫","Nuevo análisis"],
@@ -4839,6 +4869,7 @@ function buildTabs(){
              : isAstMod(curMod) ? AST_TABS
              : isMicMod(curMod) ? MIC_TABS
              : isMntMod(curMod) ? MNT_TABS
+             : isCamMod(curMod) ? CAM_TABS
              : STANDARD_TABS;
   const first = tabs[0];
   document.getElementById("ftabs").innerHTML = tabs.map(t => {
@@ -4868,6 +4899,7 @@ function selTab(t){
              : isAstMod(curMod) ? AST_TABS
              : isMicMod(curMod) ? MIC_TABS
              : isMntMod(curMod) ? MNT_TABS
+             : isCamMod(curMod) ? CAM_TABS
              : STANDARD_TABS;
   if(!tabs.includes(t)) return;
   // Al salir del "Nuevo análisis" de Microbiología, vuelca de inmediato el
@@ -4914,6 +4946,7 @@ function selTab(t){
   if(t==="historial") renderHistorial();
   if(t==="blanco") renderBlanco();
   if(t==="bitacora") renderBitacora();
+  if(t==="chequeador") renderCamChequeador();   // 🦐 2026-12-08
   if(t==="insalgas") renderAlgInsumos();   // 2026-12-04 · Lab. Algas · Insumos por corrida
   if(MAD_FICHAS.includes(t)) renderMad(t);
   const _montajes = _madBorrMontajes;
@@ -4949,6 +4982,12 @@ function selTab(t){
 }
 
 function updateDots(){
+  // 🦐 Camaronera (2026-12-08): lo único que puede quedar pendiente son encuestas tecleadas sin enviar.
+  if(isCamMod(curMod)){
+    const el = document.getElementById("dot-chequeador");
+    if(el) el.className = "fdot " + (camPendientes() ? "pend" : "mt");
+    return;
+  }
   // 🔧 Mantenimiento (2026-10-28): sus dos fichas, cada una con su lista.
   if(isMntMod(curMod)){
     [["mntronda", loadMntRondas()], ["mnttrabajo", loadMntTrabajos()]].forEach(function(p){
@@ -5032,6 +5071,7 @@ function _syncUIResumen(p, cosa){
    y el aviso al cerrar contaban cada uno otra cosa. Sin módulo abierto sale 0: `loadE` sólo da registros de ese módulo. */
 function _pendientesDelModulo(){
   if(isMntMod(curMod)) return [mntPendientes(), "registro(s)"];   // 🔧 Mantenimiento (2026-10-28)
+  if(isCamMod(curMod)) return [camPendientes(), "encuesta(s) sin enviar"];   // 🦐 Camaronera (2026-12-08)
   if(isMicMod(curMod)){
     return [loadMic().filter(r=>!r.synced).length + (typeof _calRaw==="function"?_calRaw().filter(r=>!r.synced).length:0) + (typeof _patRaw==="function"?_patRaw().filter(r=>!r.synced).length:0), "muestra(s)"];
   }
@@ -5630,6 +5670,9 @@ function renderAll(){
   } else if(isMntMod(curMod)){
     updateDots();
     selTab("mntronda");     // selTab ya renderiza → sin render doble
+  } else if(isCamMod(curMod)){
+    updateDots();
+    selTab("chequeador");   // 🦐 2026-12-08 · selTab ya renderiza
   } else {
     STD_FICHAS_ALL.forEach(fid => renderFicha(fid));
     updateDots();
@@ -7784,17 +7827,26 @@ function downloadPDF(fid, dataOverride){
 // ⚠ Este bloque es IDÉNTICO, letra por letra, en src/views/registros/lib/algas-insumos.model.js (lo exige su prueba de
 //   paridad): se cambia en los dos sitios a la vez. No usa nada del monolito.
 // Es la CALCULADORA del libro: de los días de entrega (fundas, masivos, toneladas) y las dosis saca los químicos previstos
-// de la corrida en cuatro bloques —Cepas, Fundas, Masivos y PBR—, y al lado el «Real» que anota el técnico.
+// de la corrida en cuatro bloques —Cepas, Fundas, Masivos y PBR—.
 // Decisiones del usuario (04-12) frente al Excel, que tenía estos cálculos de otra manera:
 //  · Cepas: frascos × su volumen de llenado (las celdas C42 y D42 del Excel no los usaban: 241 L en vez de ~172).
 //  · PBR: dos toneladas con nombre: las del PBR (nutrientes) y las que se desinfectan (cloro, thiosulfato, vit. C, Trilon B).
 //    El cuadro «Insumos PBR» (Sodpol, ácido muriático, cloro, thiosulfato) es otro uso y se SUMA.
 //  · Días de entrega variables (5 por defecto): el cloro y el thiosulfato de las fundas van por día real, no «× 5».
 //  · Metasilicato sólo sobre la parte Tw (la Tetraselmis no lleva silicato): fundas de Tt fuera, masivos en proporción.
-//  · Matrices = fundas de producción ÷ 7 redondeado HACIA ARRIBA, sumadas «veces de matrices» (2 por defecto) cada día.
+//  · Matrices = fundas de producción ÷ 7 redondeado HACIA ARRIBA, sumadas «veces de matrices» cada día.
 //  · Cianocobalamina = Vitamina B12; Cloruro férrico y Sulfato de hierro son productos distintos; thiosulfato en gramos.
+// Cambios del 07-12 (usuario, desde «CONSUMO DE ALGAS (2).xlsx», 42 corridas 571–612), que mandan sobre lo de arriba:
+//  · PBR: UNA casilla «Toneladas de PBR» por corrida y TODAS las dosis de masivos × esas toneladas, como la fila «PBR Cilindros»
+//    del Excel desde ~583 (fuera las «3 Tn que se desinfectan»). Proline A y B: 2 L × la casilla «N° de fotobiorreactores».
+//  · El técnico teclea sólo fundas de producción, masivos y toneladas: las «veces de matrices» (2; 1 el último día) y las
+//    fundas sin silicato (48 el último día) son automáticas como en el Excel, y van en las dosis por si cambian.
+//  · Sin «Real» ni diferencia (el Excel no los tiene). La columna «Real» sigue en la hoja, vacía: así no cambia el GAS.
+//  · Una corrida nueva arranca con las dosis de la última guardada de los MISMOS módulos; sin ninguna, con las de la última
+//    corrida de esos módulos en el Excel (ALG_INS_DOSIS_MOD). Las pasadas no cambian: cada una guarda las suyas.
 const ALG_INS_SHEET = "Insumos Algas";
-// Una fila por dato: los días («Día»), las dosis («Dosis») y lo calculado («Resultado», por bloque y «Total», con el Real).
+// Una fila por dato: los días («Día»), los datos de la corrida («Dato»), las dosis («Dosis») y lo calculado («Resultado», por
+// bloque y «Total»).
 // Así la corrida se reabre entera desde la hoja (el GAS corta cada celda a 500 caracteres: no cabe en una).
 const ALG_INS_HEADERS = ["Corrida","Módulos","Técnico","Fecha","Tipo","Bloque","Concepto","Unidad","Valor","Real","ID"];
 const ALG_INS_BLOQUES = ["Cepas","Fundas","Masivos","PBR"];
@@ -7804,15 +7856,29 @@ const ALG_INS_PRODUCTOS = [
   { k:"metales", p:"Metales", u:"g" }, { k:"biotina", p:"Biotina", u:"g" }, { k:"b12", p:"Vitamina B12", u:"g" },
   { k:"tiamina", p:"Tiamina", u:"g" }, { k:"cloro", p:"Cloro", u:"mL" }, { k:"thio", p:"Thiosulfato", u:"g" },
   { k:"vitc", p:"Vitamina C", u:"g" }, { k:"trilon", p:"Trilon B", u:"g" }, { k:"aguaDest", p:"Agua destilada", u:"mL" },
-  { k:"sodpol", p:"Sodpol", u:"L" }, { k:"muriatico", p:"Ácido muriático", u:"L" }
+  { k:"sodpol", p:"Sodpol", u:"L" }, { k:"muriatico", p:"Ácido muriático", u:"L" },
+  { k:"prolineA", p:"Proline A", u:"L" }, { k:"prolineB", p:"Proline B", u:"L" }
 ];
-// Lo que se teclea por día de entrega. «veces» vale 2 si se deja vacía.
+// Lo que se teclea por día de entrega (las matrices y las fundas sin silicato salen solas).
 const ALG_INS_DIA = [
-  { k:"prod", c:"Fundas de producción" }, { k:"veces", c:"Veces de matrices" }, { k:"fundasTt", c:"Fundas de Tt (sin silicato)" },
-  { k:"tw", c:"Masivos Tw" }, { k:"tt", c:"Masivos Tt" }, { k:"tn", c:"Toneladas de masivos" }
+  { k:"prod", c:"Fundas de producción" }, { k:"tw", c:"Masivos Tw" }, { k:"tt", c:"Masivos Tt" }, { k:"tn", c:"Toneladas de masivos" }
 ];
-const ALG_INS_VECES_DEF = 2;
+// Lo que se teclea una vez por corrida (en la hoja: Tipo «Dato», bloque PBR).
+const ALG_INS_DATOS = [
+  { k:"pbrTn", c:"Toneladas de PBR", u:"Tn" }, { k:"pbrN", c:"Fotobiorreactores", u:"" }
+];
 const ALG_INS_DIAS_DEF = 5;
+// Las duplas de técnicos de Lab. Algas (2026-12-07, usuario: «un listado con los nombres de las duplas», «Solo la lista»):
+// el campo Técnico se elige de aquí y guardar exige una de ellas. Una dupla nueva se añade AQUÍ (y en index (8)).
+const ALG_INS_TECNICOS = [
+  "Juan Murillo - Andy Carló",
+  "Nixon Asensio - Eduardo Del Pezo",
+  "Daniel Panchana - Michael Roca",
+  "Victor Bacilio - William del Pezo",
+  "John Muñoz - Nelson de la Cruz",
+  "Rudy Orrala - José Rodriguez",
+];
+function algInsTecnicoValido(v){ return ALG_INS_TECNICOS.indexOf(algInsTxt(v, 60)) !== -1; }
 // Los nutrientes de cada solución (Cepas lleva una sola solución madre; Fundas, cuatro).
 const ALG_INS_CEPAS = ["nitrato","fosfato","metasilicato","edta","cloruroFe","metales","biotina","b12","tiamina"];
 const ALG_INS_SOLES = [["nitrato","fosfato"],["metasilicato"],["sulfatoFe","metales"],["biotina","b12","tiamina"]];
@@ -7838,6 +7904,9 @@ const ALG_INS_PARAMS = [
   { k:"cep.g.b12", b:"Cepas", c:"Vitamina B12 en la solución madre", u:"g", d:0.04 },
   { k:"cep.g.tiamina", b:"Cepas", c:"Tiamina en la solución madre", u:"g", d:0.8 },
   { k:"fun.porMatriz", b:"Fundas", c:"Fundas de producción por matriz", u:"", d:7 },
+  { k:"fun.veces", b:"Fundas", c:"Veces de matrices cada día", u:"", d:2 },
+  { k:"fun.vecesUlt", b:"Fundas", c:"Veces de matrices el último día", u:"", d:1 },
+  { k:"fun.sinSilUlt", b:"Fundas", c:"Fundas sin silicato el último día (Tt)", u:"", d:48 },
   { k:"fun.agua", b:"Fundas", c:"Agua de cada solución madre", u:"mL", d:1000 },
   { k:"fun.ml1", b:"Fundas", c:"Sol. 1 (nitrato y fosfato) por funda", u:"mL", d:12 },
   { k:"fun.ml2", b:"Fundas", c:"Sol. 2 (metasilicato) por funda", u:"mL", d:6 },
@@ -7855,19 +7924,29 @@ const ALG_INS_PARAMS = [
   { k:"fun.cloroDia", b:"Fundas", c:"Cloro por día de entrega", u:"mL", d:750 },
   { k:"fun.thioDia", b:"Fundas", c:"Thiosulfato por día de entrega", u:"g", d:100 },
   { k:"mas.cloro", b:"Masivos", c:"Cloro por tonelada", u:"mL/Tn", d:70 },
-  { k:"mas.thio", b:"Masivos", c:"Thiosulfato por tonelada", u:"g/Tn", d:9 },
-  { k:"mas.vitc", b:"Masivos", c:"Vitamina C por tonelada", u:"g/Tn", d:3 },
-  { k:"mas.trilon", b:"Masivos", c:"Trilon B por tonelada", u:"g/Tn", d:15 },
-  { k:"mas.nitrato", b:"Masivos", c:"Nitrato por tonelada", u:"g/Tn", d:70 },
+  { k:"mas.thio", b:"Masivos", c:"Thiosulfato por tonelada", u:"g/Tn", d:6 },
+  { k:"mas.vitc", b:"Masivos", c:"Vitamina C por tonelada", u:"g/Tn", d:7 },
+  { k:"mas.trilon", b:"Masivos", c:"Trilon B por tonelada", u:"g/Tn", d:20 },
+  { k:"mas.nitrato", b:"Masivos", c:"Nitrato por tonelada", u:"g/Tn", d:50 },
   { k:"mas.fosfato", b:"Masivos", c:"Fosfato por tonelada", u:"g/Tn", d:10 },
   { k:"mas.metasilicato", b:"Masivos", c:"Metasilicato por tonelada", u:"g/Tn", d:30 },
-  { k:"pbr.tn", b:"PBR", c:"Toneladas de PBR", u:"Tn", d:12.5 },
-  { k:"pbr.tnDes", b:"PBR", c:"Toneladas de PBR que se desinfectan", u:"Tn", d:3 },
-  { k:"pbr.sodpol", b:"PBR", c:"Sodpol por corrida", u:"L", d:3 },
-  { k:"pbr.muriatico", b:"PBR", c:"Ácido muriático por corrida", u:"L", d:4 },
-  { k:"pbr.cloro", b:"PBR", c:"Cloro por corrida", u:"mL", d:500 },
-  { k:"pbr.thio", b:"PBR", c:"Thiosulfato por corrida", u:"g", d:50 }
+  { k:"pbr.sodpol", b:"PBR", c:"Sodpol por corrida", u:"L", d:6 },
+  { k:"pbr.muriatico", b:"PBR", c:"Ácido muriático por corrida", u:"L", d:8 },
+  { k:"pbr.cloro", b:"PBR", c:"Cloro por corrida", u:"mL", d:600 },
+  { k:"pbr.thio", b:"PBR", c:"Thiosulfato por corrida", u:"g", d:150 },
+  { k:"pbr.prolineA", b:"PBR", c:"Proline A por fotobiorreactor", u:"L", d:2 },
+  { k:"pbr.prolineB", b:"PBR", c:"Proline B por fotobiorreactor", u:"L", d:2 }
 ];
+// Las dosis que cambian según los módulos: las de la ÚLTIMA corrida de cada pareja en «CONSUMO DE ALGAS (2).xlsx» (07-12).
+// Lo que no está aquí (y los módulos que no están, como CIO) toma el «d» de ALG_INS_PARAMS: el de la corrida 612.
+const ALG_INS_DOSIS_MOD = {
+  "1, 2":  { corrida:"610", d:{ "mas.thio":9, "mas.vitc":3, "mas.trilon":15, "pbr.sodpol":9, "pbr.muriatico":12, "pbr.cloro":1800, "pbr.thio":248 } },
+  "3":     { corrida:"612", d:{} },
+  "4, 5":  { corrida:"607", d:{ "mas.vitc":9, "mas.trilon":22, "pbr.sodpol":3, "pbr.muriatico":4, "pbr.cloro":500, "pbr.thio":50 } },
+  "6, 7":  { corrida:"609", d:{ "mas.thio":9, "mas.vitc":3, "mas.trilon":15, "pbr.sodpol":9, "pbr.muriatico":12, "pbr.cloro":1800, "pbr.thio":248 } },
+  "8":     { corrida:"611", d:{ "pbr.sodpol":4, "pbr.muriatico":4, "pbr.cloro":1200 } },
+  "9, 10": { corrida:"608", d:{ "mas.cloro":40, "mas.vitc":3, "mas.trilon":15, "pbr.sodpol":9, "pbr.muriatico":12, "pbr.cloro":1800, "pbr.thio":248 } }
+};
 
 /** Un número tecleado: null si está vacío, NaN si no es un número ≥ 0 («1,5» y «1.5» valen). */
 function algInsNum(v){
@@ -7908,23 +7987,33 @@ function algInsParamDef(k){ for(let i = 0; i < ALG_INS_PARAMS.length; i++) if(AL
 /** El valor de una dosis en el modelo; vacía o mal escrita, la del Excel (la validación no deja guardar así). */
 function algInsParam(model, k){ const v = algInsNum(((model || {}).params || {})[k]); return (v === null || !isFinite(v)) ? algInsParamDef(k) : v; }
 function algInsParamsDef(){ const o = {}; ALG_INS_PARAMS.forEach(function(p){ o[p.k] = String(p.d); }); return o; }
+/** Las dosis del Excel para unos módulos («4, 5»): las de su última corrida en el Excel; otros módulos, las de siempre. */
+function algInsParamsExcel(modulosTxt){
+  const o = algInsParamsDef();
+  const e = Object.prototype.hasOwnProperty.call(ALG_INS_DOSIS_MOD, String(modulosTxt || "")) ? ALG_INS_DOSIS_MOD[modulosTxt] : null;
+  if(e) Object.keys(e.d).forEach(function(k){ o[k] = String(e.d[k]); });
+  return o;
+}
 function algInsNuevo(fecha){
   const dias = [];
-  for(let i = 0; i < ALG_INS_DIAS_DEF; i++) dias.push({ veces: String(ALG_INS_VECES_DEF) });
-  return { corrida:"", modulos:[], tecnico:"", fecha: fecha || "", dias: dias, params: algInsParamsDef(), real: {} };
+  for(let i = 0; i < ALG_INS_DIAS_DEF; i++) dias.push({});
+  return { corrida:"", modulos:[], tecnico:"", fecha: fecha || "", dias: dias, pbrTn:"", pbrN:"", params: algInsParamsDef() };
 }
-/** Un día sin nada tecleado (la casilla de «veces» no cuenta: trae su 2). */
-function algInsDiaVacio(d){ return ALG_INS_DIA.every(function(f){ return f.k === "veces" || algInsNum((d || {})[f.k]) === null; }); }
+/** Un día sin nada tecleado. */
+function algInsDiaVacio(d){ return ALG_INS_DIA.every(function(f){ return algInsNum((d || {})[f.k]) === null; }); }
 function algInsDiasUsados(model){ return ((model || {}).dias || []).filter(function(d){ return !algInsDiaVacio(d); }); }
-/** Lo de UN día: matrices, fundas, parte Tw y los mL de las cuatro soluciones. */
-function algInsDiaCalc(d, model){
+/** Un dato de la corrida (toneladas de PBR, fotobiorreactores) como número; vacío o mal escrito, 0. */
+function algInsDato(model, k){ const x = algInsNum((model || {})[k]); return (x === null || !isFinite(x)) ? 0 : x; }
+/** Lo de UN día: matrices, fundas, parte Tw y los mL de las cuatro soluciones. «ultimo»: es el último día con datos
+ *  (como en el Excel: sus matrices van 1 vez y 48 de sus fundas, las de Tt, no llevan silicato). */
+function algInsDiaCalc(d, model, ultimo){
   const n0 = function(v){ const x = algInsNum(v); return (x === null || !isFinite(x)) ? 0 : x; };
   const P = function(k){ return algInsParam(model, k); };
-  const prod = n0(d.prod), vx = algInsNum(d.veces), veces = vx === null ? ALG_INS_VECES_DEF : (isFinite(vx) ? vx : 0);
+  const prod = n0(d.prod), veces = ultimo ? P("fun.vecesUlt") : P("fun.veces");
   const porM = P("fun.porMatriz");
   const matrices = (prod > 0 && porM > 0) ? Math.ceil(prod / porM - 1e-9) : 0;
   const fundas = prod + veces * matrices;
-  const fundasTt = n0(d.fundasTt);
+  const fundasTt = ultimo ? Math.min(fundas, P("fun.sinSilUlt")) : 0;
   const conSil = Math.max(0, fundas - fundasTt);
   const tw = n0(d.tw), tt = n0(d.tt), tn = n0(d.tn);
   const partTw = (tw + tt) > 0 ? tw / (tw + tt) : 1;
@@ -7937,13 +8026,14 @@ function algInsDiaCalc(d, model){
   ];
   return { prod: prod, veces: veces, matrices: matrices, fundas: fundas, fundasTt: fundasTt, tw: tw, tt: tt, tn: tn, partTw: partTw, sol: sol };
 }
-/** Toda la corrida: los días, los frascos de Cepas, los cuatro bloques, el total, el Real y la diferencia por producto. */
+/** Toda la corrida: los días, los frascos de Cepas, los cuatro bloques y el total por producto. */
 function algInsCalcular(model){
   const m = model || {};
   const P = function(k){ return algInsParam(m, k); };
   const blo = {};
   ALG_INS_BLOQUES.forEach(function(b){ blo[b] = {}; ALG_INS_PRODUCTOS.forEach(function(p){ blo[b][p.k] = 0; }); });
-  const dias = algInsDiasUsados(m).map(function(d){ return algInsDiaCalc(d, m); });
+  const usados = algInsDiasUsados(m);
+  const dias = usados.map(function(d, i){ return algInsDiaCalc(d, m, i === usados.length - 1); });
   // Cepas: un frasco de 2 L por matriz; de ahí los de 1 L, los de 150 mL y los tubos; cada uno con su llenado.
   let n2 = 0; dias.forEach(function(d){ n2 += d.matrices; });
   const porUno = P("cep.porUno");
@@ -7963,55 +8053,49 @@ function algInsCalcular(model){
   blo.Fundas.thio = P("fun.thioDia") * dias.length;
   blo.Fundas.aguaDest = sol[0] + sol[1] + sol[2] + sol[3];
   // Masivos: dosis por tonelada del día; el metasilicato sólo en la parte Tw.
-  let tnMas = 0, fundas = 0;
+  let tnMas = 0, fundas = 0, prod = 0;
   dias.forEach(function(d){
-    tnMas += d.tn; fundas += d.fundas;
+    tnMas += d.tn; fundas += d.fundas; prod += d.prod;
     ALG_INS_MAS_TN.forEach(function(k){ blo.Masivos[k] += P("mas." + k) * d.tn * (k === "metasilicato" ? d.partTw : 1); });
   });
-  // PBR: nutrientes por sus toneladas; desinfección por las que se desinfectan; y el cuadro fijo de la corrida.
-  const tnP = P("pbr.tn"), tnD = P("pbr.tnDes");
-  ["nitrato","fosfato","metasilicato"].forEach(function(k){ blo.PBR[k] = P("mas." + k) * tnP; });
-  ["cloro","thio","vitc","trilon"].forEach(function(k){ blo.PBR[k] = P("mas." + k) * tnD; });
+  // PBR: todas las dosis de masivos × sus toneladas (fila «PBR Cilindros»), el cuadro de la corrida y Proline por fotobiorreactor.
+  const tnP = algInsDato(m, "pbrTn"), nP = algInsDato(m, "pbrN");
+  ALG_INS_MAS_TN.forEach(function(k){ blo.PBR[k] = P("mas." + k) * tnP; });
   blo.PBR.cloro += P("pbr.cloro");
   blo.PBR.thio += P("pbr.thio");
   blo.PBR.sodpol = P("pbr.sodpol");
   blo.PBR.muriatico = P("pbr.muriatico");
-  const total = {}, real = {}, dif = {};
-  ALG_INS_PRODUCTOS.forEach(function(p){
-    total[p.k] = blo.Cepas[p.k] + blo.Fundas[p.k] + blo.Masivos[p.k] + blo.PBR[p.k];
-    const r = algInsNum((m.real || {})[p.k]);
-    real[p.k] = (r === null || !isFinite(r)) ? null : r;
-    dif[p.k] = real[p.k] === null ? null : real[p.k] - total[p.k];
-  });
+  blo.PBR.prolineA = P("pbr.prolineA") * nP;
+  blo.PBR.prolineB = P("pbr.prolineB") * nP;
+  const total = {};
+  ALG_INS_PRODUCTOS.forEach(function(p){ total[p.k] = blo.Cepas[p.k] + blo.Fundas[p.k] + blo.Masivos[p.k] + blo.PBR[p.k]; });
   return { dias: dias, cepas: { n2: n2, n1: n1, n150: n150, tubos: tubos, litros: litros, solMadre: solMadre }, sol: sol,
-    fundas: fundas, tnMasivos: tnMas, bloques: blo, total: total, real: real, dif: dif };
+    prod: prod, fundas: fundas, tnMasivos: tnMas, pbrTn: tnP, pbrN: nP, bloques: blo, total: total };
 }
-/** Las filas de la hoja: los días tecleados, las dosis y lo calculado (por bloque, y el Total con su Real). */
+/** Las filas de la hoja: los días tecleados, los datos de la corrida, las dosis y lo calculado (por bloque, y el Total).
+ *  La columna «Real» va vacía (se quitó el 07-12; sigue en la hoja para no cambiar el GAS). */
 function algInsBuildRows(model){
   const m = model || {};
   const c = algInsTxt(m.corrida, 20);
   const cab = [c, algInsModulosTxt(m.modulos), algInsTxt(m.tecnico, 60), m.fecha || ""];
-  const fila = function(tipo, bloque, concepto, unidad, valor, real){
-    return cab.concat([tipo, bloque, concepto, unidad, valor, real === undefined || real === null ? "" : real,
+  const fila = function(tipo, bloque, concepto, unidad, valor){
+    return cab.concat([tipo, bloque, concepto, unidad, valor, "",
       c + "-" + algInsSlug(tipo) + "-" + algInsSlug(bloque) + "-" + algInsSlug(concepto)]);
   };
   const rows = [];
   algInsDiasUsados(m).forEach(function(d, i){
     ALG_INS_DIA.forEach(function(f){
-      let v = algInsNum(d[f.k]);
-      if(f.k === "veces" && v === null) v = ALG_INS_VECES_DEF;
+      const v = algInsNum(d[f.k]);
       if(v !== null && isFinite(v)) rows.push(fila("Día", "Día " + (i + 1), f.c, "", v));
     });
   });
+  ALG_INS_DATOS.forEach(function(f){ const v = algInsNum(m[f.k]); if(v !== null && isFinite(v)) rows.push(fila("Dato", "PBR", f.c, f.u, v)); });
   ALG_INS_PARAMS.forEach(function(p){ rows.push(fila("Dosis", p.b, p.c, p.u, algInsParam(m, p.k))); });
   const R = algInsCalcular(m);
   ALG_INS_BLOQUES.forEach(function(b){
     ALG_INS_PRODUCTOS.forEach(function(p){ const v = R.bloques[b][p.k]; if(v > 0) rows.push(fila("Resultado", b, p.p, p.u, algInsR3(v))); });
   });
-  ALG_INS_PRODUCTOS.forEach(function(p){
-    const v = R.total[p.k], r = R.real[p.k];
-    if(v > 0 || r !== null) rows.push(fila("Resultado", "Total", p.p, p.u, algInsR3(v), r));
-  });
+  ALG_INS_PRODUCTOS.forEach(function(p){ const v = R.total[p.k]; if(v > 0) rows.push(fila("Resultado", "Total", p.p, p.u, algInsR3(v))); });
   return rows;
 }
 function buildAlgInsPayload(model){ return { sheetName: ALG_INS_SHEET, headers: ALG_INS_HEADERS.slice(), rows: algInsBuildRows(model) }; }
@@ -8019,7 +8103,8 @@ function algInsValidar(model){
   const m = model || {};
   const errores = [], avisos = [];
   if(algInsTxt(m.corrida, 20) === "") errores.push("Falta el número de corrida.");
-  if(algInsTxt(m.tecnico, 60) === "") errores.push("Falta el técnico.");
+  if(algInsTxt(m.tecnico, 60) === "") errores.push("Falta el técnico: elige la dupla.");
+  else if(!algInsTecnicoValido(m.tecnico)) errores.push("«" + algInsTxt(m.tecnico, 60) + "» no es una de las duplas de la lista: elige una.");
   if(algInsModulosTxt(m.modulos) === "") errores.push("Marca al menos un módulo.");
   if(!algInsFechaValida(m.fecha)) errores.push("Falta la fecha, o no es válida.");
   const dias = Array.isArray(m.dias) ? m.dias : [];
@@ -8030,19 +8115,20 @@ function algInsValidar(model){
     let mal = false;
     ALG_INS_DIA.forEach(function(f){ const v = algInsNum(d[f.k]); if(v !== null && !isFinite(v)){ mal = true; errores.push(n + ": «" + f.c + "» no es un número válido."); } });
     if(mal) return;
-    const x = algInsDiaCalc(d, m);
-    if(x.fundasTt > x.fundas) errores.push(n + ": hay más fundas de Tt (" + x.fundasTt + ") que fundas en total (" + x.fundas + ").");
+    const x = algInsDiaCalc(d, m, false);
     if((x.tw > 0 || x.tt > 0) && !(x.tn > 0)) avisos.push(n + ": tiene masivos pero no toneladas; sus químicos de masivos salen en 0.");
     if(x.tn > 0 && x.tw === 0 && x.tt === 0) avisos.push(n + ": tiene toneladas pero no dice cuántos masivos son Tw o Tt; el metasilicato se calcula sobre todas.");
   });
+  ALG_INS_DATOS.forEach(function(f){
+    const v = algInsNum(m[f.k]);
+    if(v !== null && !isFinite(v)) errores.push("«" + f.c + "» no es un número válido.");
+  });
+  if(algInsNum(m.pbrTn) === null) avisos.push("No hay «Toneladas de PBR»: los químicos del PBR por tonelada salen en 0.");
+  if(algInsNum(m.pbrN) === null) avisos.push("No hay «N° de fotobiorreactores»: Proline A y B salen en 0.");
   ALG_INS_PARAMS.forEach(function(p){
     const v = algInsNum((m.params || {})[p.k]);
     if(v === null) errores.push("Dosis vacía: " + p.b + " · " + p.c + ".");
     else if(!isFinite(v)) errores.push("Dosis no válida: " + p.b + " · " + p.c + ".");
-  });
-  ALG_INS_PRODUCTOS.forEach(function(p){
-    const v = algInsNum((m.real || {})[p.k]);
-    if(v !== null && !isFinite(v)) errores.push("El Real de «" + p.p + "» no es un número válido.");
   });
   return { errores: errores, avisos: avisos };
 }
@@ -8062,19 +8148,28 @@ function algInsDesdeHoja(filas, corrida){
     if(tipo === "Día"){
       const n = parseInt(b.replace(/^D[ií]a\s*/, ""), 10);
       const f = ALG_INS_DIA.filter(function(x){ return x.c === con; })[0];
-      if(f && n >= 1 && n <= 60){ while(m.dias.length < n) m.dias.push({ veces: "" }); m.dias[n - 1][f.k] = vtxt(r.Valor); }
+      if(f && n >= 1 && n <= 60){ while(m.dias.length < n) m.dias.push({}); m.dias[n - 1][f.k] = vtxt(r.Valor); }
+    } else if(tipo === "Dato"){
+      const f = ALG_INS_DATOS.filter(function(x){ return x.c === con; })[0];
+      if(f) m[f.k] = vtxt(r.Valor);
     } else if(tipo === "Dosis"){
       const p = ALG_INS_PARAMS.filter(function(x){ return x.b === b && x.c === con; })[0];
       if(p && vtxt(r.Valor) !== "") m.params[p.k] = vtxt(r.Valor);
-    } else if(tipo === "Resultado" && b === "Total"){
-      const p = ALG_INS_PRODUCTOS.filter(function(x){ return x.p === con; })[0];
-      if(p && vtxt(r.Real) !== "") m.real[p.k] = vtxt(r.Real);
     }
   });
-  if(!m.dias.length) m.dias.push({ veces: String(ALG_INS_VECES_DEF) });
+  if(!m.dias.length) m.dias.push({});
   return m;
 }
-/** Las corridas guardadas en la hoja con lo calculado por bloque, el total y el Real, de la más alta a la más baja. */
+/** Las dosis de la corrida guardada MÁS ALTA de esos módulos (la de «excepto» no cuenta); null si no hay ninguna. */
+function algInsDosisPrevias(filas, modulosTxt, excepto){
+  const mt = String(modulosTxt || ""), ex = algInsTxt(excepto, 20);
+  if(!mt) return null;
+  const c = algInsResumenHoja(filas).filter(function(r){ return r.modulos === mt && r.corrida !== ex; })[0];
+  if(!c) return null;
+  const m = algInsDesdeHoja(filas, c.corrida);
+  return m ? { corrida: c.corrida, params: m.params } : null;
+}
+/** Las corridas guardadas en la hoja con lo calculado por bloque y el total, de la más alta a la más baja. */
 function algInsResumenHoja(filas){
   const por = {}, orden = [];
   (filas || []).forEach(function(r){
@@ -8082,7 +8177,7 @@ function algInsResumenHoja(filas){
     const c = String(r.Corrida == null ? "" : r.Corrida).trim();
     if(!c || String(r.Tipo == null ? "" : r.Tipo).trim() !== "Resultado") return;
     if(!por[c]){
-      por[c] = { corrida: c, modulos: algInsModulosTxt(algInsModulosDe(r["Módulos"])), tecnico: algInsTxt(r["Técnico"], 60), fecha: algInsFechaIso(r.Fecha), bloques: {}, total: {}, real: {} };
+      por[c] = { corrida: c, modulos: algInsModulosTxt(algInsModulosDe(r["Módulos"])), tecnico: algInsTxt(r["Técnico"], 60), fecha: algInsFechaIso(r.Fecha), bloques: {}, total: {} };
       ALG_INS_BLOQUES.forEach(function(b){ por[c].bloques[b] = {}; });
       orden.push(c);
     }
@@ -8090,7 +8185,7 @@ function algInsResumenHoja(filas){
     if(!p) return;
     const b = String(r.Bloque == null ? "" : r.Bloque).trim(), v = algInsNum(r.Valor);
     if(v === null || !isFinite(v)) return;
-    if(b === "Total"){ por[c].total[p.k] = v; const rv = algInsNum(r.Real); if(rv !== null && isFinite(rv)) por[c].real[p.k] = rv; }
+    if(b === "Total") por[c].total[p.k] = v;
     else if(por[c].bloques[b]) por[c].bloques[b][p.k] = v;
   });
   return orden.map(function(c){ return por[c]; }).sort(function(a, b){
@@ -8106,17 +8201,16 @@ function algInsEnRango(c, desde, hasta){
   if(String(hasta || "").trim() !== "" && cmp(c, String(hasta).trim()) > 0) return false;
   return true;
 }
-const ALG_INS_EXCEL_VARIAS_CAB = ["Corrida","Módulos","Técnico","Fecha","Producto","Unidad","Cepas","Fundas","Masivos","PBR","Calculado","Real","Diferencia"];
-/** El Excel de varias corridas: una fila por corrida y producto, sólo los productos con algo calculado o con Real. */
+const ALG_INS_EXCEL_VARIAS_CAB = ["Corrida","Módulos","Técnico","Fecha","Producto","Unidad","Cepas","Fundas","Masivos","PBR","Total"];
+/** El Excel de varias corridas: una fila por corrida y producto, sólo los productos con algo calculado. */
 function algInsExcelVarias(resumen, desde, hasta){
   const out = [];
   (resumen || []).filter(function(r){ return algInsEnRango(r.corrida, desde, hasta); }).forEach(function(r){
     ALG_INS_PRODUCTOS.forEach(function(p){
-      const t = r.total[p.k], re = r.real[p.k];
-      if(!(t > 0) && re === undefined) return;
+      const t = r.total[p.k];
+      if(!(t > 0)) return;
       const b = function(x){ const v = r.bloques[x][p.k]; return v === undefined ? "" : v; };
-      out.push([r.corrida, r.modulos, r.tecnico, algInsFechaDmy(r.fecha), p.p, p.u, b("Cepas"), b("Fundas"), b("Masivos"), b("PBR"),
-        t === undefined ? "" : t, re === undefined ? "" : re, re === undefined ? "" : algInsR3(re - (t || 0))]);
+      out.push([r.corrida, r.modulos, r.tecnico, algInsFechaDmy(r.fecha), p.p, p.u, b("Cepas"), b("Fundas"), b("Masivos"), b("PBR"), t]);
     });
   });
   return out;
@@ -8128,13 +8222,13 @@ function algInsExcelCorrida(model){
   const r3 = algInsR3;
   const dosis = function(b){ return [[], ["Dosis", "Valor", "Unidad"]].concat(ALG_INS_PARAMS.filter(function(p){ return p.b === b; }).map(function(p){ return [p.c, algInsParam(m, p.k), p.u]; })); };
   const usados = function(b){ return ALG_INS_PRODUCTOS.filter(function(p){ return R.bloques[b][p.k] > 0; }).map(function(p){ return [p.p, p.u, r3(R.bloques[b][p.k])]; }); };
-  const resumen = [["Corrida", algInsTxt(m.corrida, 20)], ["Módulos", algInsModulosTxt(m.modulos)], ["Técnico", algInsTxt(m.tecnico, 60)], ["Fecha", algInsFechaDmy(m.fecha)], [],
-    ["Producto", "Unidad", "Cepas", "Fundas", "Masivos", "PBR", "Calculado", "Real", "Diferencia", "Diferencia %"]];
+  const resumen = [["Corrida", algInsTxt(m.corrida, 20)], ["Módulos", algInsModulosTxt(m.modulos)], ["Técnico", algInsTxt(m.tecnico, 60)], ["Fecha", algInsFechaDmy(m.fecha)],
+    ["Fundas de producción", R.prod], ["Toneladas de masivos", r3(R.tnMasivos)], ["Toneladas de PBR", R.pbrTn], ["Fotobiorreactores", R.pbrN], [],
+    ["Producto", "Unidad", "Cepas", "Fundas", "Masivos", "PBR", "Total"]];
   ALG_INS_PRODUCTOS.forEach(function(p){
-    const t = R.total[p.k], re = R.real[p.k];
-    if(!(t > 0) && re === null) return;
-    resumen.push([p.p, p.u, r3(R.bloques.Cepas[p.k]), r3(R.bloques.Fundas[p.k]), r3(R.bloques.Masivos[p.k]), r3(R.bloques.PBR[p.k]), r3(t),
-      re === null ? "" : re, re === null ? "" : r3(re - t), (re === null || !(t > 0)) ? "" : Math.round((re - t) / t * 1000) / 10]);
+    const t = R.total[p.k];
+    if(!(t > 0)) return;
+    resumen.push([p.p, p.u, r3(R.bloques.Cepas[p.k]), r3(R.bloques.Fundas[p.k]), r3(R.bloques.Masivos[p.k]), r3(R.bloques.PBR[p.k]), r3(t)]);
   });
   const C = R.cepas;
   const cepas = [["Frascos", "Cantidad", "Llenado (L)", "Litros"],
@@ -8144,7 +8238,7 @@ function algInsExcelCorrida(model){
     ["Tubos", C.tubos, algInsParam(m, "cep.volTubo"), r3(C.tubos * algInsParam(m, "cep.volTubo"))],
     ["Total de cultivo", "", "", r3(C.litros)], ["mL de solución madre", "", "", r3(C.solMadre)], [], ["Producto", "Unidad", "Uso por corrida"]]
     .concat(usados("Cepas")).concat(dosis("Cepas"));
-  const fundas = [["Día", "Fundas de producción", "Matrices", "Veces de matrices", "Fundas del día", "Fundas de Tt", "Sol. 1 (mL)", "Sol. 2 (mL)", "Sol. 3 (mL)", "Sol. 4 (mL)"]]
+  const fundas = [["Día", "Fundas de producción", "Matrices", "Veces de matrices", "Fundas del día", "Fundas sin silicato (Tt)", "Sol. 1 (mL)", "Sol. 2 (mL)", "Sol. 3 (mL)", "Sol. 4 (mL)"]]
     .concat(R.dias.map(function(d, i){ return ["Día " + (i + 1), d.prod, d.matrices, d.veces, d.fundas, d.fundasTt, r3(d.sol[0]), r3(d.sol[1]), r3(d.sol[2]), r3(d.sol[3])]; }))
     .concat([["Totales", "", "", "", R.fundas, "", r3(R.sol[0]), r3(R.sol[1]), r3(R.sol[2]), r3(R.sol[3])], [], ["Producto", "Unidad", "Uso por corrida"]])
     .concat(usados("Fundas")).concat(dosis("Fundas"));
@@ -8153,13 +8247,899 @@ function algInsExcelCorrida(model){
     .concat(R.dias.map(function(d, i){ return ["Día " + (i + 1), d.tw, d.tt, d.tn, Math.round(d.partTw * 1000) / 10].concat(ALG_INS_MAS_TN.map(function(k){ return r3(algInsParam(m, "mas." + k) * d.tn * (k === "metasilicato" ? d.partTw : 1)); })); }))
     .concat([["Totales", "", "", r3(R.tnMasivos), ""].concat(ALG_INS_MAS_TN.map(function(k){ return r3(R.bloques.Masivos[k]); })), [], ["Producto", "Unidad", "Uso por corrida"]])
     .concat(usados("Masivos")).concat(dosis("Masivos"));
-  const pbr = [["Producto", "Unidad", "Uso por corrida"]].concat(usados("PBR")).concat(dosis("PBR"));
+  const pbr = [["Toneladas de PBR", R.pbrTn, "Tn"], ["Fotobiorreactores", R.pbrN, ""], [], ["Producto", "Unidad", "Uso por corrida"]]
+    .concat(usados("PBR")).concat(dosis("PBR"));
   return { Resumen: resumen, Cepas: cepas, Fundas: fundas, Masivos: masivos, PBR: pbr };
 }
 // ── fin del modelo de Insumos de Algas ──
+
+// ── modelo de Camaronera (2026-12-08, usuario: ficha «Chequeador», preguntas de «Preguntas.docx») ──
+// ⚠ Este bloque es IDÉNTICO, letra por letra, en src/views/registros/lib/camaronera.model.js (lo exige su prueba de
+//   paridad): se cambia en los dos sitios a la vez. No usa nada del monolito.
+// Los chequeadores escogen tanques de Larvicultura (M01–M10 y CIO, corrida en curso) para llevarlos a la camaronera y
+// llenan una encuesta DIARIA por tanque. Decisiones del usuario (08-12, cuatro rondas):
+//  · Un tanque es de UN chequeador, no se transfiere; se reserva por módulo + corrida + tanque y termina al DESPACHARSE
+//    (una fila de despacho de ese tanque en esa corrida). El dueño puede soltarlo SÓLO el día que lo marcó y sin
+//    encuestas; después, sólo el supervisor lo libera.
+//  · Se entra SÓLO con el nombre de la lista (08-12, ronda 5: «quita el tema de contraseña… la información se fijaría
+//    por nombres»), también el supervisor. Reservar, soltar y la encuesta van SIEMPRE por el GAS, que comprueba que el
+//    tanque sea de ese nombre.
+//  · Al final de la encuesta, la FIRMA dibujada con el dedo, obligatoria; con «copiar», una firma vale para todas.
+//  · Encuesta: una por tanque y día (volver a guardarla ese día la reemplaza), fecha y hora las pone la app; todo ítem
+//    respondido «Sí» pide su % (0–100), salvo la confirmación de microbiología.
+const CAM_CHEQUEADORES = ["Jesús Delgado","Darwin Rodríguez","Laura Conde","Luis Méndez","Angel Tómala"];
+// Quien libera tanques de otros (después del día en que se marcaron). Entra con su nombre, como los chequeadores.
+const CAM_SUPERVISOR = "Supervisor";
+const CAM_SHEET_RES = "Camaronera Reservas";
+const CAM_SHEET_ENC = "Camaronera Encuestas";
+const CAM_RES_HEADERS = ["Fecha","Hora","Chequeador","Módulo","Corrida","Tanque","Estado","Fecha de cierre","Cerrada por","ID"];
+const CAM_ESTADO = { activa: "Activa", soltada: "Soltada", liberada: "Liberada" };
+const CAM_SN = ["Sí","No"];
+const CAM_SNX = ["Sí","No","No se analizó"];
+// Las preguntas, por bloque. «c» es la columna de la hoja (corta); «t», el texto entero que ve el chequeador.
+const CAM_BLOQUES = [
+  { b: "estres", t: "1. Estrés", q: "¿La larva presenta signos de estrés?", op: CAM_SN, items: [
+    { k: "cromatoforos", c: "Cromatóforos expandidos", t: "Cromatóforos expandidos" },
+    { k: "nado", c: "Nado errático", t: "Nado errático o desorientado" } ] },
+  { b: "bacteriano", t: "2. Desarrollo bacteriano", q: "¿Se observan problemas bacterianos en la revisión?", op: CAM_SNX, items: [
+    { k: "cargas", c: "Persisten cargas bacterianas", t: "Persisten las cargas bacterianas respecto al muestreo anterior (placa)" },
+    { k: "signos", c: "Signos bacterianos al microscopio", t: "Al microscopio se ven signos bacterianos (bacterias móviles en intestino/hepatopáncreas, filamentosas o colonización en apéndices y branquias, melanización)" } ],
+    confirma: { k: "revisoMicro", c: "Revisé microbiología", t: "Revisé el análisis de microbiología de ese tanque en esta fecha" } },
+  { b: "deformidad", t: "3. Deformidad", q: "¿Hay alteraciones morfológicas?", op: CAM_SN, items: [
+    { k: "deformCorp", c: "Deformidades corporales", t: "Deformidades corporales" },
+    { k: "intestino", c: "Intestino deforme o anormal", t: "Intestino deforme, vacío o con contenido anormal" },
+    { k: "lamelas", c: "Lamelas branquiales anormales", t: "Lamelas branquiales con desarrollo incompleto o anormal" } ] },
+  { b: "necrosis", t: "4. Necrosis y tejidos", q: "¿Se observa daño en tejidos?", op: CAM_SN, items: [
+    { k: "necrosis", c: "Necrosis abundante", t: "Necrosis abundante (general / apéndices)" },
+    { k: "necBranq", c: "Necrosis branquial", t: "Necrosis branquial" },
+    { k: "musculo", c: "Músculo opaco o con necrosis", t: "Músculo opaco o con necrosis" } ] },
+  { b: "nutricion", t: "5. Condición nutricional y uniformidad", q: "¿Hay signos de mala condición o de dispersión de tallas?", op: CAM_SN, items: [
+    { k: "lipidos", c: "Hepatopáncreas bajo en lípidos", t: "Túbulos del hepatopáncreas con niveles bajos de lípidos" },
+    { k: "disparidad", c: "Disparidad de tallas", t: "Disparidad: cinco o más grupos de talla" } ] }
+];
+const CAM_ITEMS = CAM_BLOQUES.reduce(function(a, b){ return a.concat(b.items.map(function(it){ return Object.assign({ bloque: b.b, op: b.op }, it); })); }, []);
+const CAM_OBS_MAX = 300;
+// Una fila por tanque y día. Cada ítem lleva su respuesta y su % al lado; las observaciones, una por bloque, al final.
+const CAM_ENC_HEADERS = ["Fecha","Hora","Chequeador","Módulo","Corrida","Tanque"]
+  .concat(CAM_ITEMS.reduce(function(a, it){ return a.concat([it.c, it.c + " %"]); }, []))
+  .concat(["Revisé microbiología"])
+  .concat(CAM_BLOQUES.map(function(b){ return "Obs. " + b.t.replace(/^\d+\.\s*/, ""); }))
+  .concat(["Firma", "ID"]);
+// La firma: trazos sobre un lienzo de CAM_FIRMA_W × CAM_FIRMA_H, en enteros: «x,y x,y;x,y …» («;» separa trazos). Así
+// cabe en una celda (tope CAM_FIRMA_MAX), sólo lleva cifras y se vuelve a dibujar como SVG en cualquier sitio.
+const CAM_FIRMA_W = 300, CAM_FIRMA_H = 120, CAM_FIRMA_MAX = 8000, CAM_FIRMA_MIN_PUNTOS = 5;
+const CAM_MODULOS = ["M01","M02","M03","M04","M05","M06","M07","M08","M09","M10","CIO"];
+const CAM_TANQUES = 12;
+
+function camTxt(v){ return v === null || v === undefined ? "" : String(v).trim(); }
+/** «TQ 3», «3», «tq3» → 3; lo demás, 0. */
+function camTqNum(v){ const m = camTxt(v).match(/\d+/); return m ? Number(m[0]) : 0; }
+function camTqLbl(n){ return "TQ " + n; }
+/** «M01», «1», «m1» → «M01»; «CIO» → «CIO»; lo demás, "". */
+function camModLbl(v){
+  const s = camTxt(v).toUpperCase();
+  if(s === "CIO") return "CIO";
+  const m = s.match(/^M?\s*0*(\d{1,2})$/);
+  if(!m) return "";
+  const n = Number(m[1]);
+  return n >= 1 && n <= 10 ? "M" + String(n).padStart(2, "0") : "";
+}
+function camCorr(v){ return camTxt(v).replace(/\.0+$/, ""); }
+function camEsNombre(n){ return CAM_CHEQUEADORES.indexOf(n) !== -1; }
+/** Fecha de una celda (texto «aaaa-mm-dd», «dd/mm/aaaa» o Date) → «aaaa-mm-dd»; si no se entiende, "". */
+function camIso(v){
+  if(v instanceof Date && !isNaN(v)) return v.getFullYear() + "-" + String(v.getMonth() + 1).padStart(2, "0") + "-" + String(v.getDate()).padStart(2, "0");
+  const s = camTxt(v);
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if(m) return m[1] + "-" + m[2] + "-" + m[3];
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if(m) return m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0");
+  return "";
+}
+function camClaveTanque(mod, corr, tq){ return camModLbl(mod) + "|" + camCorr(corr) + "|" + camTqNum(tq); }
+function camEncId(fecha, mod, corr, tq){ return "E|" + camIso(fecha) + "|" + camClaveTanque(mod, corr, tq); }
+
+/* ── La encuesta ── */
+function camEncuestaVacia(){
+  const r = {}, p = {}, obs = {};
+  CAM_ITEMS.forEach(function(it){ r[it.k] = ""; p[it.k] = ""; });
+  CAM_BLOQUES.forEach(function(b){ obs[b.b] = ""; });
+  return { r: r, p: p, obs: obs, revisoMicro: "", firma: "" };
+}
+/** Los trazos de una firma ([[[x,y],…],…]); si el texto no es una firma bien formada, null. */
+function camFirmaTrazos(s){
+  const t = camTxt(s);
+  if(!t || t.length > CAM_FIRMA_MAX || !/^\d{1,3},\d{1,3}( \d{1,3},\d{1,3})*(;\d{1,3},\d{1,3}( \d{1,3},\d{1,3})*)*$/.test(t)) return null;
+  const trazos = t.split(";").map(function(tr){ return tr.split(" ").map(function(p){ const xy = p.split(","); return [Number(xy[0]), Number(xy[1])]; }); });
+  const fuera = trazos.some(function(tr){ return tr.some(function(p){ return p[0] > CAM_FIRMA_W || p[1] > CAM_FIRMA_H; }); });
+  return fuera ? null : trazos;
+}
+/** Firma válida: bien formada y con trazo de verdad (CAM_FIRMA_MIN_PUNTOS puntos; un toque no es una firma). */
+function camFirmaValida(s){
+  const tr = camFirmaTrazos(s);
+  return !!tr && tr.reduce(function(n, x){ return n + x.length; }, 0) >= CAM_FIRMA_MIN_PUNTOS;
+}
+/** La firma como SVG (sólo cifras: nada que escapar); vacía si no es válida. */
+function camFirmaSVG(s, alto){
+  const tr = camFirmaTrazos(s);
+  if(!tr) return "";
+  return '<svg viewBox="0 0 ' + CAM_FIRMA_W + " " + CAM_FIRMA_H + '" height="' + (alto || 40) + '" style="background:#fff;border:1px solid #e2e8f0;border-radius:4px" role="img" aria-label="Firma">'
+    + tr.map(function(x){ return '<polyline fill="none" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="' + x.map(function(p){ return p[0] + "," + p[1]; }).join(" ") + '"/>'; }).join("")
+    + "</svg>";
+}
+function camPct(v){
+  const s = camTxt(v).replace(",", ".").replace(/%$/, "").trim();
+  if(s === "" || !/^\d+(\.\d+)?$/.test(s)) return null;
+  const n = Number(s);
+  return n >= 0 && n <= 100 ? n : null;
+}
+/** Lista de errores (vacía = se puede guardar). Todo ítem pide respuesta; «Sí» pide su %. */
+function camValidarEncuesta(e){
+  const errores = [];
+  if(!e || !e.r) return ["La encuesta está vacía."];
+  CAM_ITEMS.forEach(function(it){
+    const v = camTxt(e.r[it.k]);
+    if(!v) errores.push("Falta responder «" + it.t + "».");
+    else if(it.op.indexOf(v) === -1) errores.push("«" + it.t + "»: respuesta no válida.");
+    else if(v === "Sí" && camPct(e.p && e.p[it.k]) === null) errores.push("«" + it.t + "»: con «Sí» hay que poner el % (de 0 a 100).");
+  });
+  if(CAM_SN.indexOf(camTxt(e.revisoMicro)) === -1) errores.push("Falta la confirmación: «" + CAM_BLOQUES[1].confirma.t + "».");
+  CAM_BLOQUES.forEach(function(b){ if(camTxt(e.obs && e.obs[b.b]).length > CAM_OBS_MAX) errores.push("La observación de «" + b.t + "» pasa de " + CAM_OBS_MAX + " caracteres."); });
+  if(!camFirmaValida(e.firma)) errores.push("Falta la firma al final de la encuesta.");
+  return errores;
+}
+/** La fila de la hoja (en el orden de CAM_ENC_HEADERS). `c` = { fecha, hora, chequeador, modulo, corrida, tanque }. */
+function camEncuestaFila(e, c){
+  const fila = [camIso(c.fecha), camTxt(c.hora), camTxt(c.chequeador), camModLbl(c.modulo), camCorr(c.corrida), camTqLbl(camTqNum(c.tanque))];
+  CAM_ITEMS.forEach(function(it){
+    const v = camTxt(e.r[it.k]);
+    const pc = v === "Sí" ? camPct(e.p && e.p[it.k]) : null;
+    fila.push(v, pc === null ? "" : pc);
+  });
+  fila.push(camTxt(e.revisoMicro));
+  CAM_BLOQUES.forEach(function(b){ fila.push(camTxt(e.obs && e.obs[b.b]).slice(0, CAM_OBS_MAX)); });
+  fila.push(camFirmaValida(e.firma) ? camTxt(e.firma) : "");
+  fila.push(camEncId(c.fecha, c.modulo, c.corrida, c.tanque));
+  return fila;
+}
+/** Una fila leída de la hoja (objeto por cabecera) → { fecha, hora, chequeador, modulo, corrida, tanque, id, e }. */
+function camEncuestaDesdeFila(o){
+  const e = camEncuestaVacia();
+  CAM_ITEMS.forEach(function(it){
+    e.r[it.k] = camTxt(o[it.c]);
+    const pc = camPct(o[it.c + " %"]);
+    e.p[it.k] = pc === null ? "" : String(pc);
+  });
+  e.revisoMicro = camTxt(o["Revisé microbiología"]);
+  CAM_BLOQUES.forEach(function(b){ e.obs[b.b] = camTxt(o["Obs. " + b.t.replace(/^\d+\.\s*/, "")]); });
+  e.firma = camTxt(o.Firma);
+  return { fecha: camIso(o.Fecha), hora: camTxt(o.Hora), chequeador: camTxt(o.Chequeador), modulo: camModLbl(o["Módulo"]),
+    corrida: camCorr(o.Corrida), tanque: camTqNum(o.Tanque), id: camTxt(o.ID), e: e };
+}
+/** Cuántos ítems salieron «Sí» y el mayor % de ellos (para pintar el seguimiento). */
+function camEncResumen(e){
+  let si = 0, max = null;
+  CAM_ITEMS.forEach(function(it){
+    if(camTxt(e.r[it.k]) !== "Sí") return;
+    si++;
+    const pc = camPct(e.p[it.k]);
+    if(pc !== null && (max === null || pc > max)) max = pc;
+  });
+  return { si: si, max: max };
+}
+
+/* ── Larvicultura: la corrida en curso y lo que se sabe de cada tanque ── */
+// Las mismas columnas que dicen «despachado» en todo el MCP (core/prodCalendar.js · isDespachoRow).
+const CAM_DESPACHO_COLS = ["Densidad cosechada","Biomasa","Cajas/Tinas","Destino"];
+function camEsDespacho(r){ return CAM_DESPACHO_COLS.some(function(k){ return camTxt(r[k]) !== ""; }); }
+function camNum(v){
+  if(v === null || v === undefined || v === "") return null;
+  const n = typeof v === "number" ? v : Number(String(v).replace(/\s/g, "").replace(",", "."));
+  return isFinite(n) ? n : null;
+}
+/** La corrida en curso del módulo = la de la fila con la fecha más reciente (en empate, la corrida mayor). "" sin filas. */
+function camCorridaEnCurso(filas){
+  let mejor = "", fMejor = "";
+  (filas || []).forEach(function(r){
+    const c = camCorr(r.Corrida), f = camIso(r.Fecha);
+    if(!c || !f) return;
+    if(f > fMejor || (f === fMejor && Number(c) > Number(mejor))){ fMejor = f; mejor = c; }
+  });
+  return mejor;
+}
+/** Lo que el modal enseña de un tanque en una corrida: siembra (primer N5; sin N5, la primera fila con población),
+ *  sembrado, toneladas (la última registrada), lote, estadío actual y si ya se despachó. */
+function camInfoTanque(filas, corrida, tq){
+  const n = camTqNum(tq), c = camCorr(corrida);
+  const rs = (filas || []).filter(function(r){ return camCorr(r.Corrida) === c && camTqNum(r.Tanque) === n && camIso(r.Fecha); })
+    .sort(function(a, b){ return camIso(a.Fecha) < camIso(b.Fecha) ? -1 : camIso(a.Fecha) > camIso(b.Fecha) ? 1 : 0; });
+  const est = function(r){ return camTxt(r["Estadío"]).toUpperCase().replace(/\s+/g, ""); };
+  const sie = rs.filter(function(r){ return est(r) === "N5"; })[0] || rs.filter(function(r){ return camNum(r["Población"]) !== null; })[0] || null;
+  let ton = null, lote = "", estadio = "";
+  rs.forEach(function(r){
+    const t = camNum(r.Toneladas); if(t !== null) ton = t;
+    if(camTxt(r.Lote)) lote = camTxt(r.Lote);
+    if(est(r)) estadio = camTxt(r["Estadío"]);
+  });
+  return { filas: rs.length, siembra: sie ? camIso(sie.Fecha) : "", sembrado: sie ? camNum(sie["Población"]) : null,
+    toneladas: ton, lote: lote, estadio: estadio, despachado: rs.some(camEsDespacho) };
+}
+
+/* ── Las reservas ── */
+/** Filas de la hoja (objetos) → reservas normalizadas. */
+function camReservas(filas){
+  return (filas || []).map(function(o){
+    return { fecha: camIso(o.Fecha), hora: camTxt(o.Hora), chequeador: camTxt(o.Chequeador), modulo: camModLbl(o["Módulo"]),
+      corrida: camCorr(o.Corrida), tanque: camTqNum(o.Tanque), estado: camTxt(o.Estado), cierre: camIso(o["Fecha de cierre"]),
+      cerradaPor: camTxt(o["Cerrada por"]), id: camTxt(o.ID) };
+  }).filter(function(r){ return r.modulo && r.corrida && r.tanque && r.id; });
+}
+/** La reserva ACTIVA de un tanque (como mucho una: el GAS lo garantiza). */
+function camReservaDe(reservas, mod, corr, tq){
+  const k = camClaveTanque(mod, corr, tq);
+  return (reservas || []).filter(function(r){ return r.estado === CAM_ESTADO.activa && camClaveTanque(r.modulo, r.corrida, r.tanque) === k; })[0] || null;
+}
+/** Estado de los 12 tanques de un módulo para quien escoge, en su corrida en curso: «sin» (sin registros en ella),
+ *  «despachado» (la reserva, si la había, ya terminó), «mio», «ocupado» (de otro: no se dice de quién) o «libre». */
+function camEstadoTanques(mod, filasLarv, reservas, nombre){
+  const corrida = camCorridaEnCurso(filasLarv);
+  const out = [];
+  for(let i = 1; i <= CAM_TANQUES; i++){
+    if(!corrida){ out.push({ tanque: i, estado: "sin", info: null, reserva: null }); continue; }
+    const info = camInfoTanque(filasLarv, corrida, i);
+    const res = camReservaDe(reservas, mod, corrida, i);
+    const mia = !!res && res.chequeador === nombre;
+    const estado = info.despachado ? "despachado" : res ? (mia ? "mio" : "ocupado") : info.filas ? "libre" : "sin";
+    out.push({ tanque: i, estado: estado, info: info, reserva: mia ? res : null });
+  }
+  return { modulo: camModLbl(mod), corrida: corrida, tanques: out };
+}
+/** ¿Puede el dueño soltar esta reserva hoy? Sólo el día en que la marcó y sin ninguna encuesta del tanque en esa corrida. */
+function camPuedeSoltar(res, encuestas, hoy){
+  if(!res || res.estado !== CAM_ESTADO.activa || res.fecha !== camIso(hoy)) return false;
+  const k = camClaveTanque(res.modulo, res.corrida, res.tanque);
+  return !(encuestas || []).some(function(x){ return camClaveTanque(x.modulo, x.corrida, x.tanque) === k; });
+}
+
+/* ── Microbiología del tanque ── */
+/** Los análisis de Larvicultura de ese módulo, corrida y tanque (Agua y Animal), del más nuevo al más viejo. */
+function camMicroDelTanque(filasMic, mod, corr, tq){
+  const m = camModLbl(mod), c = camCorr(corr), n = camTqNum(tq);
+  return (filasMic || []).filter(function(r){
+    return /larvicultura/i.test(camTxt(r.Departamento)) && camModLbl(r["Módulo/Sala"]) === m && camCorr(r.Corrida) === c && camTqNum(r["TQ/N°"]) === n;
+  }).sort(function(a, b){ const fa = camIso(a["Fecha muestreo"]), fb = camIso(b["Fecha muestreo"]); return fa < fb ? 1 : fa > fb ? -1 : 0; });
+}
+/** Los parámetros con nivel de una fila de Microbiología: [{ p, ufc, nivel }] en el orden de la hoja. */
+function camMicroNiveles(r){
+  return Object.keys(r || {}).filter(function(k){ return / Nivel$/.test(k) && camTxt(r[k]); }).map(function(k){
+    const p = k.replace(/ Nivel$/, "");
+    return { p: p, ufc: camNum(r[p + " UFC"]), nivel: camTxt(r[k]) };
+  });
+}
+// ── fin del modelo de Camaronera ──
+
+/* ══════════════════════════════════════════
+   🦐 CAMARONERA · ficha «Chequeador» (2026-12-08, usuario)
+   El modelo (preguntas, cabeceras, reglas) está arriba, en el bloque «modelo de Camaronera». Aquí, la pantalla:
+   entrar con el nombre (sin clave: ronda 5, 08-12), escoger tanques, la encuesta del día con su FIRMA y el 📈 Seguimiento.
+   ⚠ Reservar, soltar, liberar y la encuesta van SIEMPRE al GAS en el momento (camAccion_ en Code.gs): él comprueba que
+   el nombre sea de la lista, que el tanque sea de quien escribe y que la encuesta lleve firma. Sin conexión no se guarda
+   nada en la hoja; la encuesta tecleada (con la firma) se queda como BORRADOR en el dispositivo hasta que salga.
+   La firma se dibuja con el dedo en un SVG (#cam-firma) y se guarda como trazos en enteros (camFirmaTrazos).
+   ⚡ RAPIDEZ (ronda 6, 08-12: «sale preguntándole a google y el proceso se demora… y luego otra vez»). Medido: cada hoja
+   de Larvicultura son ~1,4 s de descarga + su lectura (XLSX de 2 000 filas), y la ficha lo leía TODO una tras otra al
+   entrar, otra vez al escoger el módulo y otra vez tras reservar o guardar. Ahora:
+    · al abrir el módulo se enseña LO ÚLTIMO LEÍDO en esta tablet (CAM_CACHE_KEY) y se empieza a leer Reservas y Encuestas
+      mientras la persona busca su nombre; al escogerlo, ya se piden sus módulos (camNombreCambio);
+    · las lecturas van A LA VEZ (Promise.all) y una que ya está en camino no se repite (_camVuelo);
+    · escoger un módulo leído hace menos de CAM_LARV_FRESCA_MS no lo relee; Larvicultura se lee sólo con CAM_LARV_COLS;
+    · reservar, soltar, liberar y la encuesta ponen en pantalla la RESPUESTA del GAS (_camLocal) y sólo releen Reservas
+      y Encuestas por detrás; lo propio recién escrito no se pierde aunque la hoja aún no lo traiga (5 min);
+    · nada de esto bloquea la pantalla: «🔄 Actualizando…» sale en la cabecera (#cam-act) y se repinta al llegar, salvo si
+      se está escribiendo o firmando (entonces al soltar el campo: _camRepintar);
+    · Microbiología (2 MB) se lee por detrás tras lo demás, para que 📈 Seguimiento abra al instante.
+══════════════════════════════════════════ */
+const CAM_BORR_KEY = "larv4_cam_borr";     // { "<M01|610|4>": { fecha, e } } · borradores de encuesta, uno por tanque
+let _camSes = null;                         // { nombre }
+let _camDat = { res: null, enc: null, larv: {}, larvTs: {}, mic: null, error: "", baseTs: 0, cacheTs: 0 };
+const CAM_CACHE_KEY = "larv4_cam_cache";    // lo último leído: { v, ts, res, enc (sin firmas, sólo tanques activos), larv: { mod: { ts, f } } }
+const CAM_CACHE_DIAS = 7;                    // más viejo que esto no se enseña
+const CAM_LARV_FRESCA_MS = 120000;           // un módulo leído hace menos de 2 min no se relee al escogerlo
+const CAM_LOCAL_MS = 300000;                 // lo recién escrito se mantiene 5 min aunque la hoja leída aún no lo traiga
+const CAM_MIC_ESPERA_MS = 1500;              // Microbiología, por detrás, un rato después de lo demás
+const CAM_LARV_COLS = ["Fecha","Corrida","Módulo","Tanque","Población","Lote","Estadío","Toneladas"].concat(CAM_DESPACHO_COLS);
+let _camVuelo = { base: null, larv: {}, mic: null };   // lecturas en camino (no se repiten)
+let _camLocal = [];                          // [{ ts, tipo: "res"|"enc"|"cierre", obj }] · lo escrito desde aquí
+let _camActualizando = 0, _camRepintarLuego = false, _camGen = 0;
+let _camUi = { mod: "", sel: {}, tq: "", copiar: {}, ocupado: false };
+
+function _camBorrLeer(){ try{ const o = JSON.parse(localStorage.getItem(CAM_BORR_KEY) || "{}"); return o && typeof o === "object" ? o : {}; }catch(_){ return {}; } }
+function _camBorrPoner(k, e){
+  const o = _camBorrLeer();
+  if(e) o[k] = { fecha: today(), e: e }; else delete o[k];
+  try{ localStorage.setItem(CAM_BORR_KEY, JSON.stringify(o)); }catch(_){}
+}
+/** Cuántos borradores de encuesta esperan en este dispositivo (los pendientes del módulo). */
+function camPendientes(){ return Object.keys(_camBorrLeer()).length; }
+
+async function _camPost(cuerpo){
+  const base = gasUrl();
+  if(!isValidGasUrl(base)) return { status: "error", message: "La URL del script no es válida (⚙ Config)." };
+  const b = Object.assign({}, cuerpo);
+  const tok = gcfg("gas-token", "");
+  if(tok) b.token = tok;
+  const u = base + (base.indexOf("?") === -1 ? "?" : "&") + "z=" + encodeURIComponent(getSessionId());
+  const ctrl = new AbortController();
+  const t = setTimeout(function(){ ctrl.abort(); }, 40000);
+  try{
+    const r = await fetch(u, { method: "POST", body: JSON.stringify(b), headers: { "Content-Type": "text/plain" }, signal: ctrl.signal });
+    let j = null;
+    try{ j = JSON.parse(await r.text()); }catch(_){ return { status: "error", message: "El servidor no respondió bien: no se sabe si se guardó. Pulsa 🔄 Actualizar antes de repetir." }; }
+    if(j && j.status === "error" && /Parámetro inválido/.test(String(j.message || "")))
+      return { status: "error", message: "El GAS desplegado todavía no conoce Camaronera: hay que desplegar la versión nueva (⚙ Config)." };
+    return j || { status: "error", message: "Respuesta vacía del servidor." };
+  }catch(_){
+    return { status: "error", message: "Sin conexión con Google: no se guardó nada en la hoja. Inténtalo de nuevo con señal." };
+  }finally{ clearTimeout(t); }
+}
+
+/* ── Lectura de las hojas (sólo lectura; _madHojaFresca: la exportación de Google o, si falla, el GAS) ── */
+function _camCacheCargar(){
+  if(_camDat.res !== null || _camDat.cacheTs) return;
+  let o = null;
+  try{ o = JSON.parse(localStorage.getItem(CAM_CACHE_KEY) || "null"); }catch(_){ o = null; }
+  if(!o || o.v !== 1 || !(Date.now() - o.ts < CAM_CACHE_DIAS * 864e5)) return;
+  _camDat.res = Array.isArray(o.res) ? o.res : null;
+  _camDat.enc = Array.isArray(o.enc) ? o.enc : null;
+  Object.keys(o.larv || {}).forEach(function(m){ const x = o.larv[m]; if(x && Array.isArray(x.f)){ _camDat.larv[m] = x.f; _camDat.larvTs[m] = x.ts || 0; } });
+  _camDat.cacheTs = o.ts;
+}
+/** Guarda lo último leído: reservas, encuestas de los tanques activos SIN firma (pesan) y la corrida en curso de cada módulo. */
+function _camCacheGuardar(){
+  if(!_camDat.baseTs) return;   // sólo tras una lectura de verdad
+  try{
+    const activas = {};
+    (_camDat.res || []).forEach(function(r){ if(r.estado === CAM_ESTADO.activa) activas[_camK(r)] = 1; });
+    const enc = (_camDat.enc || []).filter(function(x){ return activas[_camK(x)]; })
+      .map(function(x){ return Object.assign({}, x, { e: Object.assign({}, x.e, { firma: "" }) }); });
+    const larv = {};
+    Object.keys(_camDat.larv).forEach(function(m){
+      const f = _camDat.larv[m] || [], c = camCorridaEnCurso(f);
+      larv[m] = { ts: _camDat.larvTs[m] || 0, f: c ? f.filter(function(r){ return camCorr(r.Corrida) === c; }) : [] };
+    });
+    localStorage.setItem(CAM_CACHE_KEY, JSON.stringify({ v: 1, ts: Date.now(), res: _camDat.res || [], enc: enc, larv: larv }));
+  }catch(_){}
+}
+/** Lo escrito desde aquí, encima de lo leído: la hoja puede tardar en traerlo. Se olvida a los CAM_LOCAL_MS. */
+function _camAplicarLocales(){
+  const ahora = Date.now();
+  _camLocal = _camLocal.filter(function(x){ return ahora - x.ts < CAM_LOCAL_MS; });
+  _camLocal.forEach(function(x){
+    if(x.tipo === "res"){
+      if(!(_camDat.res || []).some(function(r){ return r.id === x.obj.id; })) _camDat.res = (_camDat.res || []).concat([x.obj]);
+    } else if(x.tipo === "cierre"){
+      (_camDat.res || []).forEach(function(r){ if(r.id === x.obj.id && r.estado === CAM_ESTADO.activa){ r.estado = x.obj.estado; r.cierre = x.obj.cierre; r.cerradaPor = x.obj.cerradaPor; } });
+    } else if(x.tipo === "enc"){
+      const lista = _camDat.enc || [];
+      const i = lista.findIndex(function(e){ return e.id === x.obj.id; });
+      if(i < 0) _camDat.enc = lista.concat([x.obj]);
+      else if(lista[i].hora < x.obj.hora) lista[i] = x.obj;   // la hoja trae la de antes de corregirla
+    }
+  });
+}
+function _camApuntar(tipo, obj){ _camLocal.push({ ts: Date.now(), tipo: tipo, obj: obj }); _camAplicarLocales(); }
+/** Reservas y Encuestas, A LA VEZ; si ya están en camino, la misma promesa. true si llegaron las dos. */
+function _camCargarBase(){
+  if(_camVuelo.base) return _camVuelo.base;
+  const gen = _camGen;
+  const p = Promise.all([_madHojaFresca(CAM_SHEET_RES), _madHojaFresca(CAM_SHEET_ENC)]).then(function(par){
+    if(gen !== _camGen) return false;
+    const res = par[0], enc = par[1];
+    if(res) _camDat.res = camReservas(res);
+    if(enc) _camDat.enc = enc.map(camEncuestaDesdeFila).filter(function(x){ return x.modulo && x.tanque; });
+    const ok = !!(res && enc);
+    if(ok) _camDat.baseTs = Date.now();
+    _camDat.error = ok ? "" : "No se pudieron leer las hojas de Camaronera (¿sin conexión?)" + (_camDat.cacheTs ? ": se ve lo guardado en este dispositivo." : ".");
+    _camAplicarLocales();
+    return ok;
+  }).finally(function(){ if(_camVuelo.base === p) _camVuelo.base = null; });
+  _camVuelo.base = p;
+  return p;
+}
+/** «Datos Larvicultura - Mxx», sólo CAM_LARV_COLS; si ya está en camino, la misma promesa. */
+function _camCargarLarv(mod){
+  if(_camVuelo.larv[mod]) return _camVuelo.larv[mod];
+  const gen = _camGen;
+  const p = _madHojaFresca("Datos Larvicultura - " + mod, CAM_LARV_COLS).then(function(f){
+    if(gen !== _camGen) return false;
+    if(f){ _camDat.larv[mod] = f; _camDat.larvTs[mod] = Date.now(); }
+    return !!f;
+  }).finally(function(){ if(_camVuelo.larv[mod] === p) delete _camVuelo.larv[mod]; });
+  _camVuelo.larv[mod] = p;
+  return p;
+}
+function _camLarvFresca(mod){ return !!_camDat.larv[mod] && Date.now() - (_camDat.larvTs[mod] || 0) < CAM_LARV_FRESCA_MS; }
+/** Una lectura por detrás: cuenta para «🔄 Actualizando…». */
+function _camTrabajo(p){
+  _camActualizando++; _camIndicador();
+  return Promise.resolve(p).catch(function(){ return false; }).then(function(v){ _camActualizando--; _camIndicador(); return v; });
+}
+function _camIndicadorTexto(){
+  if(_camActualizando) return "🔄 Actualizando con Google…" + (_camDat.cacheTs && !_camDat.baseTs ? " (mientras tanto, lo guardado en este dispositivo)" : "");
+  return "";
+}
+function _camIndicador(){ const el = document.getElementById("cam-act"); if(el) el.textContent = _camIndicadorTexto(); }
+/** Repinta con lo que llegó, salvo si se está escribiendo o firmando: entonces al soltar el campo (ver renderCamChequeador). */
+function _camRepintar(){
+  if(!_camSes){ _camIndicador(); return; }
+  const fp = document.getElementById("fp-chequeador"), a = document.activeElement;
+  const escribiendo = !!fp && !!a && fp.contains(a) && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && a.type !== "checkbox" && a.type !== "radio"));
+  if(escribiendo || _camFirmaDibujando){ _camRepintarLuego = true; _camIndicador(); return; }
+  _camRepintarLuego = false;
+  renderCamChequeador();
+}
+/** Microbiología por detrás (2 MB): para que 📈 Seguimiento abra al instante. */
+function _camCargarMic(){
+  if(_camDat.mic !== null) return Promise.resolve(true);
+  if(_camVuelo.mic) return _camVuelo.mic;
+  const gen = _camGen;
+  const p = _madHojaFresca(MIC_SHEET).then(function(m){
+    if(gen !== _camGen) return false;
+    if(m) _camDat.mic = m;
+    return !!m;
+  }).finally(function(){ if(_camVuelo.mic === p) _camVuelo.mic = null; });
+  _camVuelo.mic = p;
+  return p;
+}
+/** Al abrir el módulo (aún sin nombre): lo guardado al instante y Reservas/Encuestas en camino. */
+function _camPrecargar(){
+  _camCacheCargar();
+  if(_camVuelo.base || Date.now() - _camDat.baseTs < 60000) return;
+  _camTrabajo(_camCargarBase()).then(_camRepintar);
+}
+function _camModsDe(nombre){
+  const mods = {};
+  (_camDat.res || []).forEach(function(r){ if(r.chequeador === nombre && r.estado === CAM_ESTADO.activa) mods[r.modulo] = 1; });
+  return Object.keys(mods);
+}
+/** Al escoger el nombre (antes de «Entrar»): sus módulos ya en camino. */
+function camNombreCambio(sel){
+  _camUi.nombre = sel.value;
+  if(!sel.value || sel.value === CAM_SUPERVISOR) return;
+  _camModsDe(sel.value).forEach(function(m){ if(!_camLarvFresca(m)) _camTrabajo(_camCargarLarv(m)); });
+}
+/** Mis reservas ACTIVAS, con lo que se sabe de cada tanque (si ya se despachó, la reserva terminó). */
+function _camMias(){
+  const yo = _camSes ? _camSes.nombre : "";
+  return (_camDat.res || []).filter(function(r){ return r.chequeador === yo && r.estado === CAM_ESTADO.activa; }).map(function(r){
+    const f = _camDat.larv[r.modulo];
+    return Object.assign({}, r, { info: f ? camInfoTanque(f, r.corrida, r.tanque) : null });
+  }).sort(function(a, b){ return a.modulo < b.modulo ? -1 : a.modulo > b.modulo ? 1 : a.tanque - b.tanque; });
+}
+function _camMiasVivas(){ return _camMias().filter(function(r){ return !(r.info && r.info.despachado); }); }
+function _camEncDe(r){ return (_camDat.enc || []).filter(function(x){ return x.modulo === r.modulo && x.corrida === r.corrida && x.tanque === r.tanque; }); }
+function _camEncHoy(r){ return _camEncDe(r).filter(function(x){ return x.fecha === today(); })[0] || null; }
+function _camK(r){ return camClaveTanque(r.modulo, r.corrida, r.tanque); }
+
+/** Pone al día lo que la pantalla necesita, por detrás y A LA VEZ. `forzar` (🔄): relee también lo recién leído. */
+async function camActualizar(forzar){
+  const gen = _camGen;
+  const fresco = function(m){ return !forzar && _camLarvFresca(m); };
+  const yo = _camSes ? _camSes.nombre : "";
+  const antes = _camModsDe(yo).concat(_camUi.mod ? [_camUi.mod] : []).filter(function(m, i, a){ return a.indexOf(m) === i && !fresco(m); });
+  const larvAntes = antes.map(function(m){ return _camTrabajo(_camCargarLarv(m)); });
+  const okBase = await _camTrabajo(forzar || Date.now() - _camDat.baseTs >= 60000 ? _camCargarBase() : Promise.resolve(true));
+  if(gen !== _camGen) return;
+  _camRepintar();
+  const nuevos = _camModsDe(yo).filter(function(m){ return antes.indexOf(m) === -1 && !fresco(m); });
+  await Promise.all(larvAntes.concat(nuevos.map(function(m){ return _camTrabajo(_camCargarLarv(m)); })));
+  if(gen !== _camGen) return;
+  _camRepintar();
+  if(okBase) _camCacheGuardar();
+  if(_camSes && _camSes.nombre !== CAM_SUPERVISOR && _camDat.mic === null) setTimeout(function(){ if(gen === _camGen && _camSes) _camCargarMic(); }, CAM_MIC_ESPERA_MS);
+}
+/** 🔄 Actualizar: todo de nuevo (también Microbiología, si no está ya en camino). */
+async function camRefrescar(){
+  if(!_camVuelo.mic) _camDat.mic = null;
+  await camActualizar(true);
+}
+
+/* ── Entrar: sólo el nombre (ronda 5) ── */
+async function camEntrar(){
+  const nombre = (document.getElementById("cam-nombre") || {}).value || "";
+  if(!nombre){ toast("Escoge tu nombre", "warn"); return; }
+  _camSes = { nombre: nombre };
+  _camUi = { mod: "", sel: {}, tq: "", copiar: {}, ocupado: false };
+  renderCamChequeador();          // al instante, con lo que ya hay (lo guardado o lo leído mientras escogía el nombre)
+  await camActualizar(false);
+}
+/** Salir deja los datos leídos (son del libro, no de la persona): el siguiente entra al instante. */
+function camSalir(){ _camSes = null; _camUi = { mod: "", sel: {}, tq: "", copiar: {}, ocupado: false }; renderCamChequeador(); }
+
+/* ── Escoger tanques ── */
+async function camEscogerModulo(sel){
+  _camUi.mod = camModLbl(sel.value); _camUi.sel = {};
+  renderCamChequeador();                       // con lo que haya de ese módulo (lo guardado o lo leído)
+  if(!_camUi.mod || _camLarvFresca(_camUi.mod)) return;
+  const mod = _camUi.mod;
+  const ok = await _camTrabajo(_camCargarLarv(mod));
+  if(_camUi.mod === mod) _camRepintar();
+  if(ok) _camCacheGuardar();
+}
+function camMarcarTanque(cb){ const n = Number(cb.getAttribute("data-cam-tq")); if(cb.checked) _camUi.sel[n] = 1; else delete _camUi.sel[n]; }
+async function camReservar(){
+  const f = _camDat.larv[_camUi.mod];
+  if(!f) return;
+  const est = camEstadoTanques(_camUi.mod, f, _camDat.res || [], _camSes.nombre);
+  const tanques = Object.keys(_camUi.sel).map(Number).filter(function(n){ return est.tanques[n - 1] && est.tanques[n - 1].estado === "libre"; });
+  if(!tanques.length){ toast("Marca uno o más tanques libres", "warn"); return; }
+  if(!confirm("¿Escoger " + tanques.map(camTqLbl).join(", ") + " de " + _camUi.mod + " (corrida " + est.corrida + ")?\n\n"
+    + "Quedan a tu nombre hasta que se despachen y NO se pueden pasar a otra persona. Sólo puedes soltarlos HOY y si aún no llenaste encuestas.")) return;
+  _camUi.ocupado = true; renderCamChequeador();
+  const r = await _camPost({ cam: "reservar", nombre: _camSes.nombre,
+    tanques: tanques.map(function(n){ return { modulo: _camUi.mod, corrida: est.corrida, tanque: n }; }) });
+  _camUi.ocupado = false;
+  if(r.status !== "ok"){ renderCamChequeador(); toast("⚠ " + (r.message || "No se pudo reservar"), "err", 7000); return; }
+  const ok = (r.resultados || []).filter(function(x){ return x.estado === "reservado" || x.estado === "ya-tuyo"; }).length;
+  const ocup = (r.resultados || []).filter(function(x){ return x.estado === "ocupado"; }).map(function(x){ return camTqLbl(x.tanque); });
+  toast("✅ " + ok + " tanque(s) a tu nombre" + (ocup.length ? " · ⚠ ya los había escogido otra persona: " + ocup.join(", ") : ""), ocup.length ? "warn" : "ok", 7000);
+  const yo = _camSes.nombre;
+  (r.resultados || []).forEach(function(x){
+    if(x.estado === "reservado" && x.id) _camApuntar("res", { fecha: camIso(r.fecha) || today(), hora: r.hora || nowT(), chequeador: yo, modulo: camModLbl(x.modulo),
+      corrida: camCorr(x.corrida), tanque: camTqNum(x.tanque), estado: CAM_ESTADO.activa, cierre: "", cerradaPor: "", id: String(x.id) });
+  });
+  _camUi.sel = {};
+  _camTrasEscribir();
+}
+/** Tras escribir: la pantalla ya, el dispositivo al día y, por detrás, Reservas y Encuestas para ver lo de los demás. */
+function _camTrasEscribir(){
+  renderCamChequeador();
+  _camCacheGuardar();
+  return _camTrabajo(_camCargarBase()).then(function(ok){ _camRepintar(); if(ok) _camCacheGuardar(); });
+}
+async function camSoltar(id){
+  const r0 = _camMias().filter(function(x){ return x.id === id; })[0];
+  if(!r0 || !confirm("¿Soltar " + camTqLbl(r0.tanque) + " de " + r0.modulo + "? Quedará libre para otra persona.")) return;
+  _camUi.ocupado = true; renderCamChequeador();
+  const r = await _camPost({ cam: "soltar", nombre: _camSes.nombre, id: id });
+  _camUi.ocupado = false;
+  if(r.status !== "ok"){ renderCamChequeador(); toast("⚠ " + (r.message || "No se pudo soltar"), "err", 7000); return; }
+  toast("Tanque soltado", "ok");
+  _camApuntar("cierre", { id: id, estado: CAM_ESTADO.soltada, cierre: today(), cerradaPor: _camSes.nombre });
+  _camTrasEscribir();
+}
+function camSoltarEl(b){ return camSoltar(b.getAttribute("data-cam-id")); }
+function camLiberarEl(b){ return camLiberar(b.getAttribute("data-cam-id")); }
+async function camLiberar(id){
+  const r0 = (_camDat.res || []).filter(function(x){ return x.id === id; })[0];
+  if(!r0 || !confirm("¿Liberar " + camTqLbl(r0.tanque) + " de " + r0.modulo + " (corrida " + r0.corrida + "), escogido por " + r0.chequeador + "?")) return;
+  _camUi.ocupado = true; renderCamChequeador();
+  const r = await _camPost({ cam: "liberar", nombre: _camSes.nombre, id: id });
+  _camUi.ocupado = false;
+  if(r.status !== "ok"){ renderCamChequeador(); toast("⚠ " + (r.message || "No se pudo liberar"), "err", 7000); return; }
+  toast("Tanque liberado", "ok");
+  _camApuntar("cierre", { id: id, estado: CAM_ESTADO.liberada, cierre: today(), cerradaPor: _camSes.nombre });
+  _camTrasEscribir();
+}
+
+/* ── La encuesta ── */
+function camEscogerEncTq(sel){ _camUi.tq = sel.value; _camUi.copiar = {}; renderCamChequeador(); }
+/** La encuesta que se enseña para el tanque: su borrador de hoy, si hay; si no, la ya enviada hoy (para corregirla); si no, vacía. */
+function _camEncInicial(r){
+  const b = _camBorrLeer()[_camK(r)];
+  if(b && b.fecha === today() && b.e) return { e: b.e, de: "borrador" };
+  const h = _camEncHoy(r);
+  if(h) return { e: h.e, de: "hoja", hora: h.hora };
+  return { e: camEncuestaVacia(), de: "" };
+}
+function _camLeerForm(){
+  const fp = document.getElementById("fp-chequeador");
+  const e = camEncuestaVacia();
+  if(!fp) return e;
+  CAM_ITEMS.forEach(function(it){
+    const r = fp.querySelector('input[name="cam-r-' + it.k + '"]:checked');
+    e.r[it.k] = r ? r.value : "";
+    const p = fp.querySelector('[data-cam-pct="' + it.k + '"]');
+    e.p[it.k] = p ? p.value : "";
+  });
+  const c = fp.querySelector('input[name="cam-r-revisoMicro"]:checked');
+  e.revisoMicro = c ? c.value : "";
+  CAM_BLOQUES.forEach(function(b){ const o = fp.querySelector('[data-cam-obs="' + b.b + '"]'); e.obs[b.b] = o ? o.value : ""; });
+  const fi = document.getElementById("cam-firma-val");
+  e.firma = fi ? fi.value : "";
+  return e;
+}
+/* ── ✍️ La firma (ronda 5): trazos con el dedo sobre #cam-firma (lienzo CAM_FIRMA_W × CAM_FIRMA_H). El valor vive en
+   #cam-firma-val; cada trazo terminado se guarda en el borrador. Una firma sirve para todos los tanques del «copiar». ── */
+let _camFirmaTr = [], _camFirmaDibujando = false;
+function _camFirmaTexto(){ return _camFirmaTr.filter(function(t){ return t.length; }).map(function(t){ return t.map(function(q){ return q[0] + "," + q[1]; }).join(" "); }).join(";"); }
+function _camFirmaPintar(){
+  const svg = document.getElementById("cam-firma");
+  if(!svg) return;
+  svg.innerHTML = _camFirmaTr.filter(function(t){ return t.length; }).map(function(t){
+    return '<polyline fill="none" stroke="#0f172a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="' + t.map(function(q){ return q[0] + "," + q[1]; }).join(" ") + '"/>';
+  }).join("");
+  const vacio = document.getElementById("cam-firma-vacia");
+  if(vacio) vacio.hidden = _camFirmaTr.some(function(t){ return t.length; });
+}
+function camFirmaEmpezar(x, y){ _camFirmaDibujando = true; _camFirmaTr.push([]); camFirmaPunto(x, y); }
+function camFirmaPunto(x, y){
+  if(!_camFirmaDibujando || !_camFirmaTr.length) return;
+  const q = [Math.max(0, Math.min(CAM_FIRMA_W, Math.round(x))), Math.max(0, Math.min(CAM_FIRMA_H, Math.round(y)))];
+  if(isNaN(q[0]) || isNaN(q[1])) return;
+  const t = _camFirmaTr[_camFirmaTr.length - 1], u = t[t.length - 1];
+  if(u && Math.abs(u[0] - q[0]) + Math.abs(u[1] - q[1]) < 2) return;      // puntos casi iguales: no engordan la celda
+  if(_camFirmaTexto().length + 9 > CAM_FIRMA_MAX) return;                // tope de la celda: el resto del trazo no entra
+  t.push(q);
+  _camFirmaPintar();
+}
+function camFirmaTerminar(){
+  if(!_camFirmaDibujando) return;
+  _camFirmaDibujando = false;
+  _camFirmaTr = _camFirmaTr.filter(function(t){ return t.length; });
+  const fi = document.getElementById("cam-firma-val");
+  if(fi) fi.value = _camFirmaTexto();
+  camEncCambio(null);
+}
+function camFirmaBorrar(){
+  _camFirmaTr = []; _camFirmaDibujando = false;
+  const fi = document.getElementById("cam-firma-val");
+  if(fi) fi.value = "";
+  _camFirmaPintar();
+  camEncCambio(null);
+}
+/** Del puntero (px de pantalla) al lienzo de la firma. */
+function _camFirmaXY(svg, ev){
+  const r = svg.getBoundingClientRect();
+  const sx = r.width ? CAM_FIRMA_W / r.width : 1, sy = r.height ? CAM_FIRMA_H / r.height : 1;
+  return [(ev.clientX - r.left) * sx, (ev.clientY - r.top) * sy];
+}
+function _camFirmaCablear(valor){
+  _camFirmaTr = camFirmaTrazos(valor) || [];
+  _camFirmaDibujando = false;
+  const svg = document.getElementById("cam-firma");
+  if(!svg) return;
+  _camFirmaPintar();
+  svg.addEventListener("pointerdown", function(ev){ ev.preventDefault(); try{ svg.setPointerCapture(ev.pointerId); }catch(_){} const xy = _camFirmaXY(svg, ev); camFirmaEmpezar(xy[0], xy[1]); });
+  svg.addEventListener("pointermove", function(ev){ if(!_camFirmaDibujando) return; ev.preventDefault(); const xy = _camFirmaXY(svg, ev); camFirmaPunto(xy[0], xy[1]); });
+  ["pointerup", "pointercancel", "pointerleave"].forEach(function(t){ svg.addEventListener(t, camFirmaTerminar); });
+}
+/** Al teclear: el % aparece o se esconde EN SU SITIO (sin repintar: no se pierde el foco) y se guarda el borrador. */
+function camEncCambio(el){
+  const r = _camMiasVivas().filter(function(x){ return _camK(x) === _camUi.tq; })[0];
+  if(!r) return;
+  if(el && el.name && el.name.indexOf("cam-r-") === 0){
+    const k = el.name.slice(6);
+    const caja = document.querySelector('[data-cam-pctbox="' + k + '"]');
+    if(caja) caja.hidden = el.value !== "Sí";
+  }
+  _camBorrPoner(_camK(r), _camLeerForm());
+}
+function camCopiarMarca(cb){ const k = cb.getAttribute("data-cam-copiar"); if(cb.checked) _camUi.copiar[k] = 1; else delete _camUi.copiar[k]; }
+async function camEnviarEncuesta(){
+  const vivas = _camMiasVivas();
+  const r = vivas.filter(function(x){ return _camK(x) === _camUi.tq; })[0];
+  if(!r){ toast("Escoge el tanque", "warn"); return; }
+  const e = _camLeerForm();
+  const err = camValidarEncuesta(e);
+  if(err.length){ toast("⚠ " + err[0] + (err.length > 1 ? " (y " + (err.length - 1) + " más)" : ""), "warn", 7000); return; }
+  const destinos = [r].concat(vivas.filter(function(x){ return _camUi.copiar[_camK(x)] && _camK(x) !== _camK(r); }));
+  const yaHoy = destinos.filter(function(x){ return _camEncHoy(x); });
+  if(yaHoy.length && !confirm("Hoy ya hay encuesta de " + yaHoy.map(function(x){ return x.modulo + " " + camTqLbl(x.tanque); }).join(", ") + ". Guardar la REEMPLAZA. ¿Seguir?")) return;
+  const filas = destinos.map(function(x){
+    return camEncuestaFila(e, { fecha: today(), hora: nowT(), chequeador: _camSes.nombre, modulo: x.modulo, corrida: x.corrida, tanque: x.tanque });
+  });
+  _camUi.ocupado = true; renderCamChequeador();
+  const res = await _camPost({ cam: "encuesta", nombre: _camSes.nombre, headers: CAM_ENC_HEADERS, rows: filas });
+  _camUi.ocupado = false;
+  if(res.status !== "ok"){ renderCamChequeador(); toast("⚠ " + (res.message || "No se guardó") + " · lo tecleado sigue aquí como borrador.", "err", 8000); return; }
+  const bien = (res.resultados || []).filter(function(x){ return x.estado === "guardada" || x.estado === "reemplazada"; });
+  bien.forEach(function(x){ _camBorrPoner(camClaveTanque(x.modulo, x.corrida, x.tanque), null); });
+  const mal = (res.resultados || []).length - bien.length;
+  toast("✅ Encuesta guardada en " + bien.length + " tanque(s) · " + (res.fecha || "") + " " + (res.hora || "") + (mal ? " · ⚠ " + mal + " ya no son tuyos" : ""), mal ? "warn" : "ok", 7000);
+  const fecha = camIso(res.fecha) || today(), hora = res.hora || nowT();
+  bien.forEach(function(x){
+    _camApuntar("enc", { fecha: fecha, hora: hora, chequeador: _camSes.nombre, modulo: camModLbl(x.modulo), corrida: camCorr(x.corrida), tanque: camTqNum(x.tanque),
+      id: camEncId(fecha, x.modulo, x.corrida, x.tanque), e: JSON.parse(JSON.stringify(e)) });
+  });
+  _camUi.copiar = {};
+  _camTrasEscribir();
+}
+
+/* ── 📈 Seguimiento (modal) ── */
+const _CAM_NIVEL_COL = { "mínimo": "#16a34a", "minimo": "#16a34a", "leve": "#ca8a04", "moderado": "#ea580c", "elevado": "#dc2626", "alto": "#dc2626", "crítico": "#7f1d1d", "critico": "#7f1d1d" };
+function _camNivelCol(n){ return _CAM_NIVEL_COL[String(n || "").trim().toLowerCase()] || "#64748b"; }
+function _camFmtN(v){ return v === null || v === undefined ? "—" : Number(v).toLocaleString("es-EC"); }
+function _camResp(e, it){
+  const v = e.r[it.k];
+  if(v === "Sí") return '<b style="color:#dc2626">Sí' + (e.p[it.k] !== "" ? " " + escapeHtml(e.p[it.k]) + " %" : "") + '</b>';
+  if(v === "No") return '<span style="color:#16a34a">No</span>';
+  return v ? '<span style="color:#64748b">' + escapeHtml(v) + '</span>' : "—";
+}
+async function camAbrirSeguimiento(){
+  const ov = document.getElementById("cam-ov");
+  if(!ov) return;
+  ov.classList.add("open");
+  const cuerpo = document.getElementById("cam-ov-b");
+  if(_camDat.mic === null){
+    cuerpo.innerHTML = '<div style="padding:14px;color:#64748b">Leyendo Microbiología…</div>';
+    const ok = await _camTrabajo(_camCargarMic());
+    if(!ok) toast("No se pudo leer Microbiología: el seguimiento sale sin ella", "warn", 6000);
+  }
+  cuerpo.innerHTML = _camSeguimientoHTML();
+}
+function camCerrarSeguimiento(ev){ if(ev && ev.target && ev.target.id !== "cam-ov" && !ev.target.hasAttribute("data-cam-cerrar")) return; const ov = document.getElementById("cam-ov"); if(ov) ov.classList.remove("open"); }
+function _camSeguimientoHTML(){
+  const mias = _camMias();
+  if(!mias.length) return '<div style="padding:14px;color:#64748b">Todavía no tienes tanques escogidos.</div>';
+  return mias.map(function(r){
+    const i = r.info || {};
+    const encs = _camEncDe(r).slice().sort(function(a, b){ return a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0; });
+    const datos = '<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin:4px 0 8px">'
+      + '<span>🌱 Siembra: <b>' + escapeHtml(i.siembra || "—") + '</b></span>'
+      + '<span>🦐 Sembrado: <b>' + _camFmtN(i.sembrado) + '</b></span>'
+      + '<span>⚖️ Toneladas: <b>' + _camFmtN(i.toneladas) + '</b></span>'
+      + '<span>🏷 Lote: <b>' + escapeHtml(i.lote || "—") + '</b></span>'
+      + '<span>📍 Estadío: <b>' + escapeHtml(i.estadio || "—") + '</b></span>'
+      + (i.despachado ? '<span style="color:#0f766e"><b>✔ Despachado</b></span>' : '')
+      + '</div>';
+    const tabEnc = encs.length
+      ? '<div style="overflow-x:auto"><table class="ft" style="font-size:11px"><thead><tr><th>Fecha</th>'
+        + CAM_ITEMS.map(function(it){ return '<th title="' + escapeHtml(it.t) + '">' + escapeHtml(it.c) + '</th>'; }).join("")
+        + '<th>Revisó micro.</th><th>Observaciones</th><th>Firma</th></tr></thead><tbody>'
+        + encs.map(function(x){
+          const obs = CAM_BLOQUES.map(function(b){ return x.e.obs[b.b] ? escapeHtml(b.t.replace(/^\d+\.\s*/, "")) + ": " + escapeHtml(x.e.obs[b.b]) : ""; }).filter(Boolean).join(" · ");
+          return '<tr><td style="white-space:nowrap">' + escapeHtml(x.fecha) + ' ' + escapeHtml(x.hora) + '</td>'
+            + CAM_ITEMS.map(function(it){ return '<td>' + _camResp(x.e, it) + '</td>'; }).join("")
+            + '<td>' + escapeHtml(x.e.revisoMicro || "—") + '</td><td>' + (obs || "—") + '</td><td>' + (camFirmaSVG(x.e.firma, 30) || "—") + '</td></tr>';
+        }).join("") + '</tbody></table></div>'
+      : '<div style="font-size:12px;color:#64748b">Sin encuestas todavía.</div>';
+    const mic = camMicroDelTanque(_camDat.mic || [], r.modulo, r.corrida, r.tanque);
+    const tabMic = mic.length
+      ? '<div style="display:flex;flex-direction:column;gap:4px">' + mic.map(function(x){
+          return '<div style="font-size:11px"><b>' + escapeHtml(camIso(x["Fecha muestreo"])) + '</b> · ' + escapeHtml(camTxt(x["Tipo de muestra"]) || "—") + ' · '
+            + camMicroNiveles(x).map(function(n){ return '<span style="display:inline-block;margin:1px 3px;padding:1px 6px;border-radius:9px;color:#fff;background:' + _camNivelCol(n.nivel) + '">'
+              + escapeHtml(n.p) + ' ' + _camFmtN(n.ufc) + ' · ' + escapeHtml(n.nivel) + '</span>'; }).join("") + '</div>';
+        }).join("") + '</div>'
+      : '<div style="font-size:12px;color:#64748b">Sin análisis de microbiología de este tanque en la corrida.</div>';
+    return '<div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:12px">'
+      + '<div style="font-weight:800;color:#0f766e">' + escapeHtml(r.modulo) + ' · ' + camTqLbl(r.tanque) + ' <span style="font-weight:400;color:#64748b">· corrida ' + escapeHtml(r.corrida) + ' · tuyo desde ' + escapeHtml(r.fecha) + '</span></div>'
+      + datos
+      + '<div style="' + _MNT_SUBT + '">Encuestas (' + encs.length + ')</div>' + tabEnc
+      + '<div style="' + _MNT_SUBT + '">Microbiología (' + mic.length + ')</div>' + tabMic
+      + '</div>';
+  }).join("");
+}
+
+/* ── La pantalla ── */
+function renderCamChequeador(){
+  const fp = document.getElementById("fp-chequeador");
+  if(!fp) return;
+  const v = function(x){ return escapeHtml(x == null ? "" : String(x)); };
+  const espera = (_camUi.ocupado ? '<div style="font-size:12px;color:#0e7490;margin:6px 0">⏳ Guardando en Google…</div>' : "")
+    + '<div id="cam-act" style="font-size:11px;color:#0e7490;min-height:14px">' + v(_camIndicadorTexto()) + '</div>';
+  if(!fp._camFo){   // lo que llegó mientras se escribía se pinta al soltar el campo
+    fp._camFo = true;
+    fp.addEventListener("focusout", function(){ setTimeout(function(){ if(_camRepintarLuego) _camRepintar(); }, 0); });
+  }
+  const dis = _camUi.ocupado ? " disabled" : "";
+  if(!_camSes){
+    _camPrecargar();
+    const opc = ['<option value="">— Escoge tu nombre —</option>'].concat(CAM_CHEQUEADORES.concat([CAM_SUPERVISOR]).map(function(n){ return '<option' + (_camUi.nombre === n ? ' selected' : '') + '>' + v(n) + '</option>'; })).join("");
+    fp.innerHTML = _mntCaja("🦐 Chequeador · entrar", CAM_SHEET_RES,
+      '<div class="meta"><div class="mf"><label>Nombre</label><select id="cam-nombre" onchange="camNombreCambio(this)">' + opc + '</select></div>'
+      + '</div>' + espera
+      + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn bp" type="button" onclick="camEntrar()"' + dis + '>➡ Entrar</button></div>'
+      + '<div style="font-size:11px;color:#64748b;margin-top:8px">Entras con tu nombre: los tanques que escojas y las encuestas quedan a tu nombre, y cada encuesta lleva tu firma.</div>');
+    return;
+  }
+  const yo = _camSes.nombre;
+  const cab = '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><b>👤 ' + v(yo) + '</b>'
+    + '<button class="btn" type="button" onclick="camRefrescar()"' + dis + '>🔄 Actualizar</button>'
+    + (yo !== CAM_SUPERVISOR ? '<button class="btn bp" type="button" onclick="camAbrirSeguimiento()"' + dis + '>📈 Seguimiento</button>' : '')
+    + '<button class="btn" type="button" onclick="camSalir()">Salir</button></div>' + espera
+    + (_camDat.error ? '<div style="color:#b91c1c;font-size:12px;margin:6px 0">⚠ ' + v(_camDat.error) + '</div>' : '');
+  if(yo === CAM_SUPERVISOR){
+    const act = (_camDat.res || []).filter(function(r){ return r.estado === CAM_ESTADO.activa; })
+      .sort(function(a, b){ return a.chequeador < b.chequeador ? -1 : a.chequeador > b.chequeador ? 1 : a.modulo < b.modulo ? -1 : a.modulo > b.modulo ? 1 : a.tanque - b.tanque; });
+    fp.innerHTML = _mntCaja("🔓 Liberar tanques", CAM_SHEET_RES, cab
+      + (act.length ? '<div style="overflow-x:auto"><table class="ft" style="font-size:12px"><thead><tr><th>Chequeador</th><th>Módulo</th><th>Corrida</th><th>Tanque</th><th>Desde</th><th></th></tr></thead><tbody>'
+        + act.map(function(r){ return '<tr><td>' + v(r.chequeador) + '</td><td>' + v(r.modulo) + '</td><td>' + v(r.corrida) + '</td><td>' + camTqLbl(r.tanque) + '</td><td>' + v(r.fecha)
+          + '</td><td><button class="btn" type="button" data-cam-id="' + v(r.id) + '" onclick="camLiberarEl(this)"' + dis + '>🔓 Liberar</button></td></tr>'; }).join("")
+        + '</tbody></table></div>' : '<div style="font-size:12px;color:#64748b">No hay tanques escogidos.</div>')
+      + '<div style="font-size:11px;color:#64748b;margin-top:6px">Un tanque despachado ya terminó: no hace falta liberarlo. Liberar lo deja libre para cualquiera.</div>');
+    return;
+  }
+  // Mis tanques
+  const mias = _camMias();
+  const hoy = today();
+  const filasMias = mias.map(function(r){
+    const desp = r.info && r.info.despachado;
+    const enc = _camEncHoy(r);
+    return '<tr><td>' + v(r.modulo) + '</td><td>' + v(r.corrida) + '</td><td>' + camTqLbl(r.tanque) + '</td><td>' + v(r.fecha) + '</td>'
+      + '<td>' + (desp ? '✔ Despachado' : r.info ? v(r.info.estadio || "—") : '…') + '</td>'
+      + '<td>' + (desp ? '—' : enc ? '✅ ' + v(enc.hora) : '<span style="color:#b45309">Falta</span>') + '</td>'
+      + '<td>' + (!desp && camPuedeSoltar(r, _camEncDe(r), hoy) ? '<button class="btn" type="button" data-cam-id="' + v(r.id) + '" onclick="camSoltarEl(this)"' + dis + '>Soltar</button>' : '') + '</td></tr>';
+  }).join("");
+  const cajaMias = '<div style="' + _MNT_SUBT + '">Mis tanques</div>'
+    + (mias.length ? '<div style="overflow-x:auto"><table class="ft" style="font-size:12px"><thead><tr><th>Módulo</th><th>Corrida</th><th>Tanque</th><th>Desde</th><th>Estadío</th><th>Encuesta de hoy</th><th></th></tr></thead><tbody>' + filasMias + '</tbody></table></div>'
+      : '<div style="font-size:12px;color:#64748b">Todavía no escogiste tanques.</div>');
+  // Escoger
+  const opMod = ['<option value="">— Módulo —</option>'].concat(CAM_MODULOS.map(function(m){ return '<option' + (m === _camUi.mod ? ' selected' : '') + '>' + m + '</option>'; })).join("");
+  let rejilla = "";
+  if(_camUi.mod){
+    const f = _camDat.larv[_camUi.mod];
+    if(!f) rejilla = '<div style="font-size:12px;color:#64748b">' + (_camVuelo.larv[_camUi.mod] ? 'Leyendo ' + v(_camUi.mod) + '…' : 'No se pudo leer ' + v(_camUi.mod) + '.') + '</div>';
+    else {
+      const est = camEstadoTanques(_camUi.mod, f, _camDat.res || [], yo);
+      const rot = { libre: "Libre", mio: "Tuyo", ocupado: "De otra persona", despachado: "Despachado", sin: "Sin registros" };
+      const col = { libre: "#0f766e", mio: "#1d4ed8", ocupado: "#94a3b8", despachado: "#94a3b8", sin: "#cbd5e1" };
+      rejilla = est.corrida
+        ? '<div style="font-size:12px;margin:6px 0">Corrida en curso: <b>' + v(est.corrida) + '</b></div><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:6px">'
+          + est.tanques.map(function(t){
+            const libre = t.estado === "libre";
+            return '<label style="border:1.5px solid ' + col[t.estado] + ';border-radius:8px;padding:6px 8px;font-size:12px;' + (libre ? 'cursor:pointer' : 'opacity:.75') + '">'
+              + (libre ? '<input type="checkbox" data-cam-tq="' + t.tanque + '" onchange="camMarcarTanque(this)"' + (_camUi.sel[t.tanque] ? ' checked' : '') + '> ' : '')
+              + '<b>' + camTqLbl(t.tanque) + '</b><br><span style="color:' + col[t.estado] + '">' + rot[t.estado] + '</span>'
+              + (t.info && t.info.estadio ? ' · ' + v(t.info.estadio) : '') + '</label>';
+          }).join("") + '</div>'
+          + '<button class="btn bp" type="button" style="margin-top:8px" onclick="camReservar()"' + (dis || (_camVuelo.larv[_camUi.mod] ? ' disabled' : '')) + '>'
+          + (_camVuelo.larv[_camUi.mod] ? '⏳ Comprobando ' + v(_camUi.mod) + '…' : '✅ Escoger los marcados') + '</button>'
+        : '<div style="font-size:12px;color:#64748b">' + v(_camUi.mod) + ' no tiene registros en Datos Larvicultura.</div>';
+    }
+  }
+  const cajaEscoger = '<div style="' + _MNT_SUBT + '">Escoger tanques</div><div class="meta"><div class="mf"><label>Módulo</label><select onchange="camEscogerModulo(this)">' + opMod + '</select></div></div>' + rejilla;
+  // Encuesta
+  const vivas = _camMiasVivas();
+  if(_camUi.tq && !vivas.some(function(r){ return _camK(r) === _camUi.tq; })) _camUi.tq = "";
+  if(!_camUi.tq && vivas.length) _camUi.tq = _camK(vivas[0]);
+  let cajaEnc = '<div style="' + _MNT_SUBT + '">Encuesta del día · ' + v(hoy) + '</div>';
+  if(!vivas.length) cajaEnc += '<div style="font-size:12px;color:#64748b">Escoge tanques para poder llenar la encuesta.</div>';
+  else {
+    const r = vivas.filter(function(x){ return _camK(x) === _camUi.tq; })[0];
+    const ini = _camEncInicial(r), e = ini.e;
+    const radios = function(nombre, op, val){
+      return op.map(function(o){ return '<label style="margin-right:10px;white-space:nowrap"><input type="radio" name="' + nombre + '" value="' + v(o) + '"' + (val === o ? ' checked' : '') + ' onchange="camEncCambio(this)"> ' + v(o) + '</label>'; }).join("");
+    };
+    cajaEnc += '<div class="meta"><div class="mf"><label>Tanque</label><select onchange="camEscogerEncTq(this)">'
+      + vivas.map(function(x){ return '<option value="' + v(_camK(x)) + '"' + (_camK(x) === _camUi.tq ? ' selected' : '') + '>' + v(x.modulo) + ' · ' + camTqLbl(x.tanque) + ' (C' + v(x.corrida) + ')</option>'; }).join("")
+      + '</select></div><div class="mf"><label>Fecha y hora</label><input value="Las pone el servidor al guardar" disabled></div></div>'
+      + (ini.de === "hoja" ? '<div style="font-size:12px;color:#0e7490;margin:4px 0">Ya la llenaste hoy a las ' + v(ini.hora) + ': guardar otra vez la reemplaza.</div>'
+        : ini.de === "borrador" ? '<div style="font-size:12px;color:#b45309;margin:4px 0">Borrador sin enviar en este dispositivo.</div>' : '')
+      + CAM_BLOQUES.map(function(b){
+        return '<div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;margin:8px 0"><div style="font-weight:700">' + v(b.t) + '</div>'
+          + '<div style="font-size:11px;color:#64748b;margin-bottom:4px">' + v(b.q) + '</div>'
+          + b.items.map(function(it){
+            return '<div style="margin:6px 0"><div style="font-size:12px">' + v(it.t) + '</div>' + radios("cam-r-" + it.k, b.op, e.r[it.k])
+              + '<span data-cam-pctbox="' + it.k + '"' + (e.r[it.k] === "Sí" ? '' : ' hidden') + '> <input data-cam-pct="' + it.k + '" inputmode="decimal" maxlength="5" style="width:64px" placeholder="%" value="' + v(e.p[it.k]) + '" oninput="camEncCambio(this)"> %</span></div>';
+          }).join("")
+          + (b.confirma ? '<div style="margin:6px 0;padding:6px;background:#fefce8;border-radius:6px"><div style="font-size:12px"><b>Confirmación (obligatoria):</b> ' + v(b.confirma.t) + '</div>' + radios("cam-r-" + b.confirma.k, CAM_SN, e.revisoMicro) + '</div>' : '')
+          + '<input data-cam-obs="' + b.b + '" maxlength="' + CAM_OBS_MAX + '" placeholder="Observación (opcional)" style="width:100%" value="' + v(e.obs[b.b]) + '" oninput="camEncCambio(this)"></div>';
+      }).join("");
+    cajaEnc += '<div style="border:1.5px solid #0f766e;border-radius:8px;padding:8px 10px;margin:10px 0"><div style="font-weight:700">✍️ Firma del chequeador (obligatoria)</div>'
+      + '<div style="font-size:11px;color:#64748b;margin-bottom:4px">Firma con el dedo dentro del recuadro. La misma firma va con los tanques a los que copies la encuesta.</div>'
+      + '<div style="position:relative;max-width:420px"><svg id="cam-firma" viewBox="0 0 ' + CAM_FIRMA_W + ' ' + CAM_FIRMA_H + '" style="width:100%;aspect-ratio:' + CAM_FIRMA_W + '/' + CAM_FIRMA_H + ';background:#fff;border:1.5px dashed #94a3b8;border-radius:8px;touch-action:none;display:block;cursor:crosshair" role="img" aria-label="Recuadro de firma"></svg>'
+      + '<div id="cam-firma-vacia" style="position:absolute;left:0;right:0;top:40%;text-align:center;color:#cbd5e1;font-size:13px;pointer-events:none">Firma aquí</div></div>'
+      + '<input type="hidden" id="cam-firma-val" value="' + v(camFirmaTrazos(e.firma) ? e.firma : '') + '">'
+      + '<button class="btn" type="button" style="margin-top:6px" onclick="camFirmaBorrar()">🧽 Borrar firma</button></div>';
+    const otros = vivas.filter(function(x){ return _camK(x) !== _camUi.tq; });
+    cajaEnc += (otros.length ? '<div style="font-size:12px;margin:6px 0"><b>📋 Copiar las mismas respuestas a:</b> ' + otros.map(function(x){
+        return '<label style="margin-right:10px;white-space:nowrap"><input type="checkbox" data-cam-copiar="' + v(_camK(x)) + '" onchange="camCopiarMarca(this)"' + (_camUi.copiar[_camK(x)] ? ' checked' : '') + '> ' + v(x.modulo) + ' ' + camTqLbl(x.tanque) + '</label>';
+      }).join("") + '</div>' : '')
+      + '<button class="btn bp" type="button" onclick="camEnviarEncuesta()"' + dis + '>☁️ Guardar encuesta</button>';
+  }
+  fp.innerHTML = _mntCaja("🦐 Chequeador", CAM_SHEET_ENC, cab + cajaMias + cajaEscoger + cajaEnc)
+    + '<div class="ov" id="cam-ov" role="dialog" aria-modal="true" onclick="camCerrarSeguimiento(event)"><div class="modal" style="max-width:min(1100px,96vw);width:96vw">'
+    + '<div class="mh"><div class="mtitle">📈 Seguimiento · ' + v(yo) + '</div><button type="button" data-cam-cerrar aria-label="Cerrar" onclick="camCerrarSeguimiento(event)" style="background:rgba(255,255,255,.14);border:none;color:#fff;border-radius:6px;padding:3px 9px;cursor:pointer;font-size:13px">✕</button></div>'
+    + '<div class="mb" id="cam-ov-b" style="max-height:75vh;overflow:auto"></div></div></div>';
+  const fi = document.getElementById("cam-firma-val");
+  _camFirmaCablear(fi ? fi.value : "");
+}
 /* ── 🧪 FICHA «INSUMOS» DE LAB. ALGAS (2026-12-04, usuario) ─────────────────────────────────────────────────────────────
-   La pestaña va al lado de la 📑 Bitácora. Una corrida por registro: se teclean los días de entrega y, si hace falta, las
-   dosis; la ficha calcula lo previsto por bloque (Cepas, Fundas, Masivos, PBR) y el técnico anota al lado lo usado de verdad.
+   La pestaña va al lado de la 📑 Bitácora. Una corrida por registro: se teclean los días de entrega (fundas de producción,
+   masivos y toneladas) y las toneladas de PBR y los fotobiorreactores; la ficha calcula lo previsto por bloque (Cepas, Fundas,
+   Masivos, PBR). Las dosis llegan solas al marcar los módulos (07-12): las de la última corrida guardada de esos módulos
+   (de la hoja o de este dispositivo) o, si no hay, las del Excel para esos módulos; tocar una dosis lo apaga.
    Guardar REEMPLAZA la corrida entera en la hoja «Insumos Algas» (llave: Corrida, fijada en el GAS). Lo tecleado vive en un
    borrador del dispositivo (ALG_INS_BORR_KEY) hasta que se empieza otra corrida: recargar la página no lo pierde.
    El envío va por el mismo camino que las hojas nuevas de Maduración: con el GAS de esta app confirmado (?p=ver) o a la cola. */
@@ -8167,21 +9147,39 @@ let _algInsEst = null;
 const ALG_INS_BORR_KEY = "larv4_alg_ins_borr";
 const ALG_INS_LOG_KEY = "larv4_alg_ins_log";
 const ALG_INS_COMPARA = 6;   // corridas que se comparan en el tablero (las más altas)
-function _algInsEstNuevo(m){ return { m: m || algInsNuevo(today()), cargadaDe: "", origen: "nuevo", sucio: false, hoja: null }; }
+const ALG_INS_DOSIS_KEY = "larv4_alg_ins_dosis";   // las dosis de la última corrida guardada desde aquí, por módulos
+function _algInsEstNuevo(m){ return { m: m || algInsNuevo(today()), cargadaDe: "", origen: "nuevo", sucio: false, hoja: null, dosisAuto: !m, dosisDe: "" }; }
 function _algInsBorrGuardar(){
   const e = _algInsEst; if(!e) return;
-  try{ localStorage.setItem(ALG_INS_BORR_KEY, JSON.stringify({ m: e.m, cargadaDe: e.cargadaDe, origen: e.origen, sucio: e.sucio })); }catch(_){}
+  try{ localStorage.setItem(ALG_INS_BORR_KEY, JSON.stringify({ m: e.m, cargadaDe: e.cargadaDe, origen: e.origen, sucio: e.sucio, dosisAuto: !!e.dosisAuto, dosisDe: e.dosisDe || "" })); }catch(_){}
+}
+// Las dosis por defecto de la ficha ANTES del 07-12 que cambiaron ese día (las demás siguen igual). Sirven para reconocer un
+// borrador de antes con las dosis sin tocar: ése pasa a las de ahora; uno con dosis tocadas se respeta y se avisa.
+const _ALG_INS_DOSIS_ANTES = { "mas.thio":9, "mas.vitc":3, "mas.trilon":15, "mas.nitrato":70, "pbr.sodpol":3, "pbr.muriatico":4, "pbr.cloro":500, "pbr.thio":50 };
+/** ¿Un borrador de antes del 07-12 (sin «dosisAuto»), de una corrida no reabierta, con todas sus dosis como venían? */
+function _algInsBorrViejoSinTocar(o){
+  const pr = (o.m && o.m.params && typeof o.m.params === "object") ? o.m.params : {};
+  return ALG_INS_PARAMS.every(function(x){
+    if(!Object.prototype.hasOwnProperty.call(pr, x.k)) return true;
+    const antes = Object.prototype.hasOwnProperty.call(_ALG_INS_DOSIS_ANTES, x.k) ? _ALG_INS_DOSIS_ANTES[x.k] : x.d;
+    return algInsNum(pr[x.k]) === antes;
+  });
 }
 function _algInsBorrLeer(){
   try{
     const o = JSON.parse(localStorage.getItem(ALG_INS_BORR_KEY) || "null");
     if(!o || !o.m || !Array.isArray(o.m.dias)) return null;
     const m = o.m;
-    m.params = Object.assign(algInsParamsDef(), m.params || {});
-    m.real = (m.real && typeof m.real === "object") ? m.real : {};
+    const viejo = !Object.prototype.hasOwnProperty.call(o, "dosisAuto") && !String(o.cargadaDe || "");
+    const viejoSinTocar = viejo && _algInsBorrViejoSinTocar(o);
+    m.params = viejoSinTocar ? algInsParamsDef() : Object.assign(algInsParamsDef(), m.params || {});
+    delete m.real;
     m.modulos = Array.isArray(m.modulos) ? m.modulos : [];
-    if(!m.dias.length) m.dias.push({ veces: String(ALG_INS_VECES_DEF) });
-    return { m: m, cargadaDe: String(o.cargadaDe || ""), origen: o.sucio ? "borrador" : String(o.origen || "borrador"), sucio: !!o.sucio, hoja: null };
+    m.pbrTn = m.pbrTn == null ? "" : String(m.pbrTn); m.pbrN = m.pbrN == null ? "" : String(m.pbrN);
+    if(!m.dias.length) m.dias.push({});
+    return { m: m, cargadaDe: String(o.cargadaDe || ""), origen: o.sucio ? "borrador" : String(o.origen || "borrador"), sucio: !!o.sucio, hoja: null,
+      dosisAuto: viejoSinTocar || !!o.dosisAuto, migrado: viejoSinTocar,
+      dosisDe: viejo && !viejoSinTocar ? "⚠ de un borrador anterior al cambio del 07-12: revísalas (o ↺ Volver a las dosis del Excel)" : String(o.dosisDe || "") };
   }catch(_){ return null; }
 }
 function _algInsFmt(x){
@@ -8193,7 +9191,7 @@ const _ALG_INS_INP = "width:74px;padding:4px 6px;border:1.5px solid #cbd5e1;bord
 function _algInsDiaFilaHTML(d, i){
   return '<tr data-ains-dia="'+i+'"><td style="font-weight:700;white-space:nowrap">Día '+(i+1)+'</td>'
     + ALG_INS_DIA.map(function(f){ return '<td><input data-ains-dk="'+f.k+'" inputmode="decimal" autocomplete="off" value="'+escapeHtml(String(d[f.k] == null ? "" : d[f.k]))+'"'
-        + (f.k === "veces" ? ' placeholder="'+ALG_INS_VECES_DEF+'"' : '')+' aria-label="Día '+(i+1)+' · '+escapeHtml(f.c)+'" style="'+_ALG_INS_INP+'"></td>'; }).join("")
+        + ' aria-label="Día '+(i+1)+' · '+escapeHtml(f.c)+'" style="'+_ALG_INS_INP+'"></td>'; }).join("")
     + '<td id="ains-mat-'+i+'" style="text-align:right;color:#475569"></td><td id="ains-fun-'+i+'" style="text-align:right;font-weight:700"></td>'
     + '<td><button class="btn" type="button" title="Quitar este día" onclick="algInsQuitarDia('+i+')" style="font-size:11px;padding:2px 6px">🗑</button></td></tr>';
 }
@@ -8209,12 +9207,9 @@ function _algInsDosisHTML(){
 }
 function _algInsTotHTML(){
   return ALG_INS_PRODUCTOS.map(function(p){
-    const rv = _algInsEst.m.real[p.k];
     return '<tr id="ains-tr-'+p.k+'"><td style="font-weight:600">'+escapeHtml(p.p)+'</td><td style="color:#64748b">'+p.u+'</td>'
       + ALG_INS_BLOQUES.map(function(b){ return '<td id="ains-t-'+p.k+'-'+b+'" style="text-align:right"></td>'; }).join("")
-      + '<td id="ains-t-'+p.k+'-calc" style="text-align:right;font-weight:700"></td>'
-      + '<td><input data-ains-real="'+p.k+'" inputmode="decimal" autocomplete="off" value="'+escapeHtml(String(rv == null ? "" : rv))+'" aria-label="Real de '+escapeHtml(p.p)+'" style="'+_ALG_INS_INP+'"></td>'
-      + '<td id="ains-t-'+p.k+'-dif" style="text-align:right;white-space:nowrap"></td></tr>';
+      + '<td id="ains-t-'+p.k+'-calc" style="text-align:right;font-weight:700"></td></tr>';
   }).join("");
 }
 function _algInsHTML(){
@@ -8223,12 +9218,12 @@ function _algInsHTML(){
   const marcado = algInsModulosDe(algInsModulosTxt(m.modulos));
   return '<div class="fc"><div class="fc-h"><div class="fc-t">🧪 Lab. Algas · Insumos por corrida</div></div><div class="fc-b">'
     + '<div style="background:#eff6ff;border:1.5px solid #bfdbfe;border-radius:8px;padding:7px 12px;margin-bottom:10px;font-size:11px;color:#1e40af;display:flex;align-items:flex-start;gap:8px">'
-    +   '<span style="font-size:16px">ℹ️</span><span>Escribe los <b>días de entrega</b> de la corrida: la ficha calcula los químicos <b>previstos</b> de Cepas, Fundas, Masivos y PBR con las <b>dosis</b> (vienen las del Excel «ALGAS Químicos» y se pueden cambiar). Al lado de cada total anota, si quieres, lo usado de <b>verdad</b>. Volver a guardar una corrida <b>reemplaza</b> lo anterior.</span>'
+    +   '<span style="font-size:16px">ℹ️</span><span>Marca los <b>módulos</b> y escribe por día las <b>fundas de producción</b>, los <b>masivos</b> y sus <b>toneladas</b>, y las <b>toneladas de PBR</b> y los <b>fotobiorreactores</b>: las matrices y los químicos <b>previstos</b> de Cepas, Fundas, Masivos y PBR salen solos. Las <b>dosis</b> llegan al marcar los módulos (las de su última corrida guardada) y se pueden cambiar. Volver a guardar una corrida <b>reemplaza</b> lo anterior.</span>'
     + '</div>'
     + '<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">'
     +   '<label style="'+_MAD_ING_LBL+'">Corrida<input id="ains-corrida" maxlength="20" inputmode="numeric" autocomplete="off" value="'+escapeHtml(m.corrida)+'" style="'+_MAD_ING_INP+';width:90px"></label>'
     +   '<label style="'+_MAD_ING_LBL+'">📅 Fecha<input type="date" id="ains-fecha" value="'+escapeHtml(m.fecha)+'" style="'+_MAD_ING_INP+'"></label>'
-    +   '<label style="'+_MAD_ING_LBL+'">Técnico<input id="ains-tecnico" maxlength="60" autocomplete="off" value="'+escapeHtml(m.tecnico)+'" style="'+_MAD_ING_INP+';width:170px"></label>'
+    +   '<label style="'+_MAD_ING_LBL+'">Técnico<select id="ains-tecnico" style="'+_MAD_ING_INP+';width:250px">'+_algInsTecnicoOpciones(m.tecnico)+'</select></label>'
     +   '<div style="'+_MAD_ING_LBL+'">Módulos<div style="display:flex;gap:8px;flex-wrap:wrap;padding:6px 0">'
     +     mods.map(function(x){ return '<label style="display:flex;align-items:center;gap:3px;font-size:12px;cursor:pointer"><input type="checkbox" data-ains-mod="'+x+'"'+(marcado.indexOf(x) !== -1 ? ' checked' : '')+'>'+x+'</label>'; }).join("")
     +   '</div></div>'
@@ -8236,24 +9231,28 @@ function _algInsHTML(){
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">'
     +   '<button class="btn" type="button" onclick="algInsTraerCorrida()" title="Trae lo guardado de la corrida escrita arriba (de este dispositivo si sigue en cola, o de la hoja)" style="font-size:11px">📥 Traer lo guardado</button>'
     +   '<button class="btn" type="button" onclick="algInsNueva()" style="font-size:11px">🆕 Corrida nueva</button>'
+    +   '<button class="btn" type="button" onclick="algInsVaciar()" title="Borra lo escrito en los días de entrega y en el PBR; deja la corrida, el técnico, los módulos y las dosis" style="font-size:11px">🧹 Vaciar</button>'
     + '</div>'
     + '<div id="ains-origen" style="font-size:11px;color:#475569;margin-bottom:10px"></div>'
     + '<div style="font-size:13px;font-weight:700;margin:4px 0">📅 Días de entrega</div>'
     + '<div class="tw"><table class="ft" style="font-size:12px"><thead><tr><th>Día</th>'
     +   ALG_INS_DIA.map(function(f){ return '<th>'+escapeHtml(f.c)+'</th>'; }).join("")
-    +   '<th title="Fundas de producción ÷ 7, redondeado hacia arriba">Matrices</th><th title="Producción + veces × matrices">Fundas del día</th><th></th></tr></thead>'
+    +   '<th title="Fundas de producción ÷ 7, redondeado hacia arriba">Matrices</th><th title="Producción + veces × matrices (2 veces cada día; 1 el último)">Fundas del día</th><th></th></tr></thead>'
     +   '<tbody id="ains-dias">'+_algInsDiasHTML()+'</tbody></table></div>'
     + '<button class="btn" type="button" onclick="algInsAgregarDia()" style="font-size:11px;margin-top:6px">➕ Agregar día</button>'
+    + '<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-top:10px"><div style="font-size:13px;font-weight:700;padding-bottom:6px">🧫 PBR de la corrida</div>'
+    +   ALG_INS_DATOS.map(function(f){ return '<label style="'+_MAD_ING_LBL+'">'+(f.k === "pbrN" ? "N° de fotobiorreactores" : escapeHtml(f.c))+'<input id="ains-'+f.k+'" data-ains-dato="'+f.k+'" inputmode="decimal" autocomplete="off" value="'+escapeHtml(String(m[f.k] == null ? "" : m[f.k]))+'" style="'+_MAD_ING_INP+';width:90px"></label>'; }).join("")
+    + '</div>'
     + '<details id="ains-dosis-box" style="margin-top:12px;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;background:#f8fafc">'
-    +   '<summary style="font-size:13px;font-weight:700;cursor:pointer">⚗️ Dosis de esta corrida</summary>'
+    +   '<summary style="font-size:13px;font-weight:700;cursor:pointer">⚗️ Dosis de esta corrida <span id="ains-dosis-de" style="font-weight:400;font-size:11px;color:#475569"></span></summary>'
     +   '<div style="display:flex;gap:16px;flex-wrap:wrap">'+_algInsDosisHTML()+'</div>'
-    +   '<button class="btn" type="button" onclick="algInsDosisExcel()" style="font-size:11px;margin-top:8px">↺ Volver a las dosis del Excel</button>'
+    +   '<button class="btn" type="button" onclick="algInsDosisExcel()" title="Las del Excel «CONSUMO DE ALGAS» para los módulos marcados" style="font-size:11px;margin-top:8px">↺ Volver a las dosis del Excel</button>'
     + '</details>'
     + '<div style="font-size:13px;font-weight:700;margin:14px 0 6px">📊 Totales de la corrida</div>'
     + '<div id="ains-tarjetas" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"></div>'
     + '<div class="tw"><table class="ft" style="font-size:12px"><thead><tr><th>Producto</th><th>Unidad</th>'
     +   ALG_INS_BLOQUES.map(function(b){ return '<th>'+b+'</th>'; }).join("")
-    +   '<th>Calculado</th><th>Real</th><th title="Real − calculado; verde hasta ±10 %, ámbar hasta ±25 %, rojo más">Diferencia</th></tr></thead>'
+    +   '<th>Total</th></tr></thead>'
     +   '<tbody id="ains-tot">'+_algInsTotHTML()+'</tbody></table></div>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">'
     +   '<button class="btn" type="button" onclick="algInsRevisar()">🔍 Revisar</button>'
@@ -8284,10 +9283,8 @@ function _algInsTomarPantalla(){
   e.m.dias = Array.from(fp.querySelectorAll("#ains-dias tr[data-ains-dia]")).map(function(tr){
     const d = {}; tr.querySelectorAll("[data-ains-dk]").forEach(function(inp){ d[inp.getAttribute("data-ains-dk")] = inp.value; }); return d;
   });
+  fp.querySelectorAll("[data-ains-dato]").forEach(function(inp){ e.m[inp.getAttribute("data-ains-dato")] = inp.value; });
   fp.querySelectorAll("[data-ains-par]").forEach(function(inp){ e.m.params[inp.getAttribute("data-ains-par")] = inp.value; });
-  const real = {};
-  fp.querySelectorAll("[data-ains-real]").forEach(function(inp){ if(String(inp.value).trim() !== "") real[inp.getAttribute("data-ains-real")] = inp.value; });
-  e.m.real = real;
 }
 /** Lo calculado, EN SU SITIO: no se repinta ninguna casilla (se perdería el foco al teclear). */
 function _algInsPintarCalc(){
@@ -8300,31 +9297,21 @@ function _algInsPintarCalc(){
     const x = R.dias[j++];
     set("ains-mat-" + i, x ? _algInsFmt(x.matrices) : ""); set("ains-fun-" + i, x ? _algInsFmt(x.fundas) : "");
   });
-  let conReal = 0, peor = null;
   ALG_INS_PRODUCTOS.forEach(function(p){
     ALG_INS_BLOQUES.forEach(function(b){ const v = R.bloques[b][p.k]; set("ains-t-" + p.k + "-" + b, v > 0 ? _algInsFmt(v) : "·"); });
-    const t = R.total[p.k], r = R.real[p.k], d = R.dif[p.k];
+    const t = R.total[p.k];
     set("ains-t-" + p.k + "-calc", t > 0 ? _algInsFmt(t) : "·");
-    const tr = document.getElementById("ains-tr-" + p.k); if(tr) tr.style.opacity = (t > 0 || r !== null) ? "" : "0.45";
-    const el = document.getElementById("ains-t-" + p.k + "-dif");
-    if(!el) return;
-    if(r === null){ el.textContent = ""; el.style.color = ""; el.removeAttribute("data-ains-nivel"); return; }
-    conReal++;
-    const pct = t > 0 ? d / t * 100 : null;
-    const nivel = pct === null ? (d === 0 ? "ok" : "alto") : Math.abs(pct) <= 10 ? "ok" : Math.abs(pct) <= 25 ? "medio" : "alto";
-    el.textContent = (d > 0 ? "+" : "") + _algInsFmt(d) + (pct === null ? "" : " (" + (pct > 0 ? "+" : "") + Math.round(pct) + " %)");
-    el.style.color = nivel === "ok" ? "#166534" : nivel === "medio" ? "#92400e" : "#991b1b";
-    el.setAttribute("data-ains-nivel", nivel);
-    if(pct !== null && (!peor || Math.abs(pct) > Math.abs(peor.pct))) peor = { p: p.p, pct: pct };
+    const tr = document.getElementById("ains-tr-" + p.k); if(tr) tr.style.opacity = t > 0 ? "" : "0.45";
   });
   const card = function(t, v, s){ return '<div style="flex:1 1 130px;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;background:#fff"><div style="font-size:10px;color:#64748b;text-transform:uppercase">'+t+'</div><div style="font-size:18px;font-weight:800">'+v+'</div><div style="font-size:10px;color:#64748b">'+s+'</div></div>'; };
   const tj = document.getElementById("ains-tarjetas");
   if(tj) tj.innerHTML = card("Días de entrega", R.dias.length, "con datos")
-    + card("Fundas", _algInsFmt(R.fundas) || "0", _algInsFmt(R.cepas.n2) + " matrices")
+    + card("Fundas de producción", _algInsFmt(R.prod) || "0", "lo tecleado en los días")
+    + card("Fundas", _algInsFmt(R.fundas) || "0", "con " + _algInsFmt(R.cepas.n2) + " matrices")
     + card("Cultivo de cepas", (_algInsFmt(R.cepas.litros) || "0") + " L", R.cepas.n2 + " × 2 L · " + R.cepas.n1 + " × 1 L · " + R.cepas.n150 + " × 150 mL · " + R.cepas.tubos + " tubos")
-    + card("Masivos", (_algInsFmt(R.tnMasivos) || "0") + " Tn", "PBR: " + _algInsFmt(algInsParam(e.m, "pbr.tn")) + " Tn")
-    + card("Con Real", conReal + " de " + ALG_INS_PRODUCTOS.filter(function(p){ return R.total[p.k] > 0; }).length, "productos")
-    + card("Mayor diferencia", peor ? (peor.pct > 0 ? "+" : "") + Math.round(peor.pct) + " %" : "—", peor ? escapeHtml(peor.p) : "sin Real");
+    + card("Masivos", (_algInsFmt(R.tnMasivos) || "0") + " Tn", "en los días de entrega")
+    + card("PBR", (_algInsFmt(R.pbrTn) || "0") + " Tn", (_algInsFmt(R.pbrN) || "0") + " fotobiorreactores");
+  set("ains-dosis-de", e.dosisDe ? "· " + e.dosisDe : "");
 }
 function _algInsPintarOrigen(){
   const el = document.getElementById("ains-origen"), e = _algInsEst; if(!el || !e) return;
@@ -8341,7 +9328,19 @@ function _algInsPintarOrigen(){
 function _algInsMontar(){
   const fp = document.getElementById("fp-insalgas"); if(!fp) return;
   fp.innerHTML = _algInsHTML();
+  // El <select> del técnico: su valor se fija aquí además del «selected» del HTML (happy-dom, con el que corren las
+  // pruebas, no lo lee bien tras un innerHTML; el navegador sí: así no depende de ello).
+  const sel = document.getElementById("ains-tecnico"); if(sel && _algInsEst) sel.value = algInsTxt(_algInsEst.m.tecnico, 60);
   _algInsPintarCalc(); _algInsPintarOrigen(); _algInsPintarComparar();
+}
+// La lista de duplas (ALG_INS_TECNICOS). Un técnico que no está en ella (una corrida guardada antes de la lista, o un borrador)
+// se muestra tal cual, marcado, para no perderlo de vista; guardar pide elegir una dupla (algInsValidar).
+function _algInsTecnicoOpciones(actual){
+  const t = algInsTxt(actual, 60);
+  const opt = function(v, rot){ return '<option value="'+escapeHtml(v)+'"'+(v === t ? ' selected' : '')+'>'+escapeHtml(rot)+'</option>'; };
+  return opt("", "— elige la dupla —")
+    + (t !== "" && !algInsTecnicoValido(t) ? opt(t, t + " (no está en la lista)") : "")
+    + ALG_INS_TECNICOS.map(function(d){ return opt(d, d); }).join("");
 }
 function _algInsOnInput(ev){
   const t = ev && ev.target, e = _algInsEst;
@@ -8350,8 +9349,43 @@ function _algInsOnInput(ev){
   _algInsTomarPantalla();
   e.sucio = true;
   if(e.cargadaDe && e.cargadaDe !== algInsTxt(e.m.corrida, 20)){ e.cargadaDe = ""; e.origen = "nuevo"; }
+  if(t.hasAttribute && t.hasAttribute("data-ains-par")){ e.dosisAuto = false; e.dosisDe = "cambiadas a mano"; }
   _algInsBorrGuardar();
+  if(t.hasAttribute && t.hasAttribute("data-ains-mod") && e.dosisAuto) _algInsDosisPorModulos();
   _algInsPintarCalc(); _algInsPintarOrigen();
+}
+/** Las dosis guardadas desde este dispositivo, por módulos: { "4, 5": { corrida, params } }. */
+function _algInsDosisLocal(){ try{ const o = JSON.parse(localStorage.getItem(ALG_INS_DOSIS_KEY) || "{}"); return (o && typeof o === "object" && !Array.isArray(o)) ? o : {}; }catch(_){ return {}; } }
+function _algInsDosisAnota(m){
+  const mt = algInsModulosTxt(m.modulos); if(!mt) return;
+  const o = _algInsDosisLocal(), c = algInsTxt(m.corrida, 20), n = function(x){ const v = Number(x); return isFinite(v) ? v : -Infinity; };
+  if(o[mt] && n(o[mt].corrida) > n(c)) return;   // una corrida vieja reabierta y vuelta a guardar no pisa las de una más nueva
+  const params = {}; ALG_INS_PARAMS.forEach(function(p){ params[p.k] = String(algInsParam(m, p.k)); });
+  o[mt] = { corrida: c, params: params };
+  try{ localStorage.setItem(ALG_INS_DOSIS_KEY, JSON.stringify(o)); }catch(_){}
+}
+/** Corrida nueva: al marcar los módulos, sus dosis. La última corrida guardada de esos módulos (la más alta entre la hoja y
+ *  este dispositivo) o, si no hay ninguna, las del Excel para esos módulos. Sólo mientras nadie haya tocado una dosis. */
+function _algInsDosisPorModulos(){
+  const e = _algInsEst; if(!e || !e.dosisAuto) return;
+  const mt = algInsModulosTxt(e.m.modulos); if(!mt) return;
+  const c = algInsTxt(e.m.corrida, 20), n = function(x){ const v = Number(x); return isFinite(v) ? v : -Infinity; };
+  let src = e.hoja ? algInsDosisPrevias(e.hoja, mt, c) : null;
+  const loc = _algInsDosisLocal()[mt];
+  if(loc && loc.params && typeof loc.params === "object" && String(loc.corrida) !== c && (!src || n(loc.corrida) > n(src.corrida))) src = { corrida: String(loc.corrida), params: loc.params };
+  const ex = Object.prototype.hasOwnProperty.call(ALG_INS_DOSIS_MOD, mt) ? ALG_INS_DOSIS_MOD[mt] : null;
+  e.m.params = src ? Object.assign(algInsParamsDef(), src.params) : algInsParamsExcel(mt);
+  e.dosisDe = src ? "de la corrida " + src.corrida + " (módulos " + mt + ")" : "del Excel" + (ex ? " (corrida " + ex.corrida + ", módulos " + mt + ")" : "");
+  document.querySelectorAll("#fp-insalgas [data-ains-par]").forEach(function(inp){ inp.value = e.m.params[inp.getAttribute("data-ains-par")]; });
+  _algInsBorrGuardar(); _algInsPintarCalc();
+  if(!e.hoja && !e.dosisLeida){
+    e.dosisLeida = true;   // la hoja se lee UNA vez por corrida: con ella, las de otro dispositivo también cuentan
+    _madHojaFresca(ALG_INS_SHEET).then(function(h){
+      if(!h || _algInsEst !== e) return;
+      e.hoja = h; _algInsPintarComparar();
+      if(e.dosisAuto) _algInsDosisPorModulos();   // con los módulos marcados AHORA (pudieron cambiar mientras se leía)
+    });
+  }
 }
 function renderAlgInsumos(){
   const fp = document.getElementById("fp-insalgas"); if(!fp) return;
@@ -8363,10 +9397,12 @@ function renderAlgInsumos(){
     fp.setAttribute("data-ains-on", "1");
   }
   _algInsMontar();
+  // Un borrador de antes del 07-12 con las dosis sin tocar: las de sus módulos, como una corrida nueva.
+  if(_algInsEst.migrado){ _algInsEst.migrado = false; _algInsDosisPorModulos(); _algInsBorrGuardar(); }
 }
 function algInsAgregarDia(){
   _algInsTomarPantalla();
-  _algInsEst.m.dias.push({ veces: String(ALG_INS_VECES_DEF) });
+  _algInsEst.m.dias.push({});
   const tb = document.getElementById("ains-dias"); if(tb) tb.innerHTML = _algInsDiasHTML();
   _algInsEst.sucio = true; _algInsBorrGuardar(); _algInsPintarCalc(); _algInsPintarOrigen();
 }
@@ -8381,11 +9417,24 @@ function algInsQuitarDia(i){
   _algInsEst.sucio = true; _algInsBorrGuardar(); _algInsPintarCalc(); _algInsPintarOrigen();
 }
 function algInsDosisExcel(){
-  if(!confirm("¿Volver a poner TODAS las dosis de esta corrida como en el Excel?")) return;
+  if(!confirm("¿Volver a poner TODAS las dosis de esta corrida como en el Excel (las de los módulos marcados)?")) return;
   _algInsTomarPantalla();
-  _algInsEst.m.params = algInsParamsDef();
+  const mt = algInsModulosTxt(_algInsEst.m.modulos);
+  _algInsEst.m.params = algInsParamsExcel(mt);
+  _algInsEst.dosisAuto = false; _algInsEst.dosisDe = "del Excel" + (mt ? " (módulos " + mt + ")" : "");
   document.querySelectorAll("#fp-insalgas [data-ains-par]").forEach(function(inp){ inp.value = _algInsEst.m.params[inp.getAttribute("data-ains-par")]; });
   _algInsEst.sucio = true; _algInsBorrGuardar(); _algInsPintarCalc(); _algInsPintarOrigen();
+}
+/** 🧹 Vaciar: borra lo escrito en los días y en el PBR; la corrida, el técnico, los módulos y las dosis se quedan. */
+function algInsVaciar(){
+  _algInsTomarPantalla();
+  const m = _algInsEst.m;
+  const hay = algInsDiasUsados(m).length || ALG_INS_DATOS.some(function(f){ return String(m[f.k] == null ? "" : m[f.k]).trim() !== ""; });
+  if(hay && !confirm("¿Vaciar los días de entrega y el PBR? La corrida, el técnico, los módulos y las dosis se quedan.")) return;
+  m.dias = []; for(let i = 0; i < ALG_INS_DIAS_DEF; i++) m.dias.push({});
+  ALG_INS_DATOS.forEach(function(f){ m[f.k] = ""; });
+  _algInsEst.sucio = true; _algInsBorrGuardar();
+  _algInsMontar();
 }
 function algInsNueva(){
   _algInsTomarPantalla();
@@ -8411,6 +9460,7 @@ function _algInsCargar(m, origen){
   const hoja = _algInsEst ? _algInsEst.hoja : null;
   _algInsEst = _algInsEstNuevo(m);
   _algInsEst.cargadaDe = algInsTxt(m.corrida, 20); _algInsEst.origen = origen; _algInsEst.hoja = hoja;
+  _algInsEst.dosisDe = "las guardadas con la corrida " + _algInsEst.cargadaDe;
   _algInsBorrGuardar();
   _algInsMontar();
 }
@@ -8448,7 +9498,7 @@ function _algInsPintarComparar(){
   const box = document.getElementById("ains-comp"), e = _algInsEst; if(!box || !e || !e.hoja) return;
   const res = algInsResumenHoja(e.hoja).slice(0, ALG_INS_COMPARA);
   if(!res.length){ box.innerHTML = '<div style="font-size:11px;color:#64748b">La hoja no tiene ninguna corrida guardada todavía.</div>'; return; }
-  const prods = ALG_INS_PRODUCTOS.filter(function(p){ return res.some(function(r){ return r.total[p.k] > 0 || r.real[p.k] !== undefined; }); });
+  const prods = ALG_INS_PRODUCTOS.filter(function(p){ return res.some(function(r){ return r.total[p.k] > 0; }); });
   box.innerHTML = '<div class="tw"><table class="ft" style="font-size:11px"><thead><tr><th>Producto</th>'
     + res.map(function(r){ return '<th style="text-align:right">'+escapeHtml(r.corrida)+'<div style="font-weight:400;color:#64748b">'+escapeHtml(algInsFechaDmy(r.fecha))+'</div>'
         + '<button class="btn" type="button" data-c="'+escapeHtml(r.corrida)+'" onclick="algInsCargarDeHoja(this.getAttribute(\'data-c\'))" title="Traer esta corrida a la ficha" style="font-size:10px;padding:1px 5px">⬇ Cargar</button></th>'; }).join("")
@@ -8456,12 +9506,12 @@ function _algInsPintarComparar(){
     + prods.map(function(p){
         return '<tr><td>'+escapeHtml(p.p)+' <span style="color:#64748b">('+p.u+')</span></td>'
           + res.map(function(r){
-              const t = r.total[p.k], re = r.real[p.k];
-              return '<td style="text-align:right">'+(t > 0 ? _algInsFmt(t) : "·")+(re !== undefined ? '<div style="color:#1e40af" title="Real">'+_algInsFmt(re)+'</div>' : "")+'</td>';
+              const t = r.total[p.k];
+              return '<td style="text-align:right">'+(t > 0 ? _algInsFmt(t) : "·")+'</td>';
             }).join("")
           + '</tr>';
       }).join("")
-    + '</tbody></table></div><div style="font-size:10px;color:#64748b;margin-top:4px">Arriba lo calculado; en azul, el Real anotado. Las ' + res.length + ' corridas más altas de la hoja.</div>';
+    + '</tbody></table></div><div style="font-size:10px;color:#64748b;margin-top:4px">Lo calculado de las ' + res.length + ' corridas más altas de la hoja.</div>';
 }
 function algInsCargarDeHoja(c){
   const e = _algInsEst; if(!e || !e.hoja) return;
@@ -8535,6 +9585,7 @@ async function algInsGuardar(){ return _madGridBloqueada("fp-insalgas", async fu
   const ok = await _madPostConSello(payload, _gas, _t);
   if(ok || _t.outcome === "queued"){
     algInsLogAnota(c, payload.rows.length, ok ? "ok" : "cola", _envio);
+    _algInsDosisAnota(m);
     _algInsPintaLog();
     if(_algInsEst === e){ e.sucio = false; e.cargadaDe = c; e.origen = ok ? "enviado" : "cola"; if(ok) e.hoja = null; _algInsBorrGuardar(); _algInsPintarOrigen(); }
     if(ok){ toast("✅ Corrida " + c + " guardada · " + payload.rows.length + " filas", "ok", 5000); return; }
@@ -22546,15 +23597,18 @@ function _madTqRondasRepetidas(pendientes, hoja){
  *  2026-10-19 (pauta 2.15) · no mira «truncated» a propósito: el GAS recortado se queda con las filas MÁS RECIENTES, que
  *  son las que comparan estos avisos (el mismo día o ±1); lo que falta, lo más antiguo, no cambia su respuesta. */
 async function _madTqHojaFresca(){ return _madHojaFresca(MAD_SHEET.tanques); }
-async function _madHojaFresca(nombre){
+/* 2026-12-08 (Camaronera, ronda 6) · `cols` opcional: sólo esas columnas (la exportación arma menos objetos; el GAS manda ~4 veces
+   menos: «Datos Larvicultura - M03» 1,7 MB → 0,4 MB, medido). Sin `cols`, como siempre: la hoja entera. */
+async function _madHojaFresca(nombre, cols){
   if(_exportPuede()){
-    try{ const f = await _exportLeerHoja(nombre, null); if(f) return f; }catch(_){}
+    try{ const f = await _exportLeerHoja(nombre, cols && cols.length ? cols : null); if(f) return f; }catch(_){}
   }
   const base = gasUrl();
   if(!isValidGasUrl(base)) return null;
   const tok = gcfg("gas-token","");
   let u = base + (base.indexOf("?") === -1 ? "?" : "&") + "p=rows&sheet=" + encodeURIComponent(nombre);
   if(tok) u += "&t=" + encodeURIComponent(tok);
+  if(cols && cols.length) u += "&cols=" + encodeURIComponent(cols.join(","));
   const ctrl = new AbortController();
   const t = setTimeout(function(){ ctrl.abort(); }, 15000);
   try{
@@ -34264,7 +35318,7 @@ function GAS(){
 // suite en rojo, y la propia prueba dice el sello nuevo. Por eso ?p=ver no puede mentir.
 // Para saber si el GAS desplegado es el del repo: ⚙ Config → Probar conexión, o abrir
 // la URL del Web App con ?p=ver y comparar con esta línea.
-const GAS_VERSION = "06d4de3797ff";
+const GAS_VERSION = "d16a9679b0b2";
 
 // ── LO QUE ESTE GAS SABE HACER (2026-09-14) ─────────────────────────
 // Va en ?p=ver junto al sello: es lo que un cliente tiene que saber ANTES de enviar. Un GAS que
@@ -34276,7 +35330,7 @@ const GAS_VERSION = "06d4de3797ff";
 //    la rechazaría («Hoja no permitida») y el envío esperaría en la cola hasta caducar.
 //  · "mad-insumos" (2026-12-04): conoce la hoja «Maduración Insumos» y la REEMPLAZA por (Fecha · Turno).
 //  · "alg-insumos" (2026-12-04): conoce la hoja «Insumos Algas» (Lab. Algas) y la REEMPLAZA por Corrida.
-const GAS_CAPACIDADES = ["matriz-cuaterna", "mad-alimentacion", "mad-insumos", "alg-insumos"];
+const GAS_CAPACIDADES = ["matriz-cuaterna", "mad-alimentacion", "mad-insumos", "alg-insumos", "camaronera"];
 
 const SS_ID = "1Rrpff6bD1pOQFsi2Lsagan3ttjncxJzXoXLPgtHM0Gs";
 
@@ -34338,7 +35392,10 @@ const ALLOWED = [
   "Marea",
   // 🔧 Mantenimiento (2026-10-28): las rondas de lecturas y los trabajos de los blowers, las dos por su columna "ID".
   // «Mantenimiento Equipos» (la ficha técnica de cada equipo) NO entra: se edita a mano y la vista la lee por su exportación.
-  "Mantenimiento Trabajos", "Mantenimiento Lecturas"
+  "Mantenimiento Trabajos", "Mantenimiento Lecturas",
+  // 🦐 Camaronera (2026-12-08): en la lista para poder LEERLAS (?p=rows); escribirlas, sólo camAccion_. La
+  // ruta genérica del doPost las rechaza (ver CAM_HOJAS).
+  "Camaronera Reservas", "Camaronera Encuestas"
 ];
 
 const LIMITS = {
@@ -34489,12 +35546,18 @@ function doPost(e) {
       return respond({ status: "error", message: "No autorizado" });
     }
 
+    // 🦐 Camaronera (2026-12-08): reservar, soltar, liberar y la encuesta van por su propio camino (camAccion_).
+    if (payload.cam !== undefined) return camAccion_(payload);
+
     // Validar sheetName contra allowlist
     if (!payload.sheetName || typeof payload.sheetName !== "string") {
       return respond({ status: "error", message: "Parámetro inválido" });
     }
     if (ALLOWED.indexOf(payload.sheetName) === -1) {
       return respond({ status: "error", message: "Hoja no permitida" });
+    }
+    if (CAM_HOJAS.indexOf(payload.sheetName) !== -1) {
+      return respond({ status: "error", message: "Hoja no permitida: las de Camaronera se escriben sólo desde su ficha" });
     }
 
     // ── Idempotencia (reqId) ─────────────────────────────────────────
@@ -34967,6 +36030,208 @@ function doPost(e) {
     console.error("[LARV]", err.toString());
     return respond({ status: "error", message: "Error interno. Intenta de nuevo." });
   }
+}
+
+// ── 🦐 CAMARONERA · ficha «Chequeador» (2026-12-08, usuario) ─────────────────────────────────
+// Los chequeadores escogen tanques de Larvicultura y llenan una encuesta diaria por tanque. Sus DOS hojas se escriben
+// SÓLO por aquí, nunca por la ruta genérica del doPost (que no sabe de dueños de tanques: la rechaza, ver CAM_HOJAS).
+// Decisiones del usuario (08-12):
+//  · Sin contraseñas (ronda 5, 08-12: «la información se fijaría por nombres»): se escribe con el NOMBRE de la lista;
+//    el token compartido del doPost sigue siendo la única llave. Aquí se comprueba que el nombre exista y que el tanque
+//    sea suyo.
+//  · Cada encuesta lleva la FIRMA dibujada (trazos «x,y x,y;…» en enteros, ver camFirma_): sin ella no se guarda.
+//  · Un tanque (módulo + corrida + tanque) tiene como mucho UNA reserva activa; no se transfiere. El dueño la suelta sólo
+//    el día en que la marcó y sin encuestas; después, sólo el «Supervisor» la libera.
+//  · Una encuesta por tanque y día: la fecha y la hora las pone ESTE servidor; volver a mandarla ese día la reemplaza.
+// La lista de nombres es la misma que la de la app (CAM_CHEQUEADORES de engine.js) más el «Supervisor».
+var CAM_NOMBRES = ["Jesús Delgado", "Darwin Rodríguez", "Laura Conde", "Luis Méndez", "Angel Tómala", "Supervisor"];
+var CAM_SUPERVISOR = "Supervisor";
+var CAM_HOJA_RES = "Camaronera Reservas", CAM_HOJA_ENC = "Camaronera Encuestas";
+var CAM_HOJAS = [CAM_HOJA_RES, CAM_HOJA_ENC];
+var CAM_RES_CAB = ["Fecha", "Hora", "Chequeador", "Módulo", "Corrida", "Tanque", "Estado", "Fecha de cierre", "Cerrada por", "ID"];
+var CAM_RESERVAR_MAX = 24;       // tanques por envío
+function camHoy_() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd"); }
+function camHora_() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "HH:mm"); }
+function camTxt_(v) { return v === null || v === undefined ? "" : String(v).trim(); }
+function camMod_(v) {
+  var s = camTxt_(v).toUpperCase();
+  if (s === "CIO") return "CIO";
+  var m = s.match(/^M?0*([0-9]{1,2})$/);
+  if (!m) return "";
+  var n = Number(m[1]);
+  return n >= 1 && n <= 10 ? "M" + (n < 10 ? "0" : "") + n : "";
+}
+function camTq_(v) { var m = camTxt_(v).match(/[0-9]+/); var n = m ? Number(m[0]) : 0; return n >= 1 && n <= 12 ? n : 0; }
+function camCorr_(v) { var s = camTxt_(v).replace(/[.]0+$/, ""); return /^[0-9]{1,8}$/.test(s) ? s : ""; }
+function camClaveTq_(mod, corr, tq) { return mod + "|" + corr + "|" + tq; }
+/** La firma de una encuesta: trazos «x,y x,y;x,y …» en enteros dentro de 300 × 120, al menos 5 puntos y hasta 8000
+    caracteres (lo mismo que camFirmaValida de la app). Válida → el texto; si no, "". */
+var CAM_FIRMA_W = 300, CAM_FIRMA_H = 120, CAM_FIRMA_MAX = 8000, CAM_FIRMA_MIN_PUNTOS = 5;
+function camFirma_(v) {
+  var t = camTxt_(v);
+  if (!t || t.length > CAM_FIRMA_MAX || !/^[0-9]{1,3},[0-9]{1,3}( [0-9]{1,3},[0-9]{1,3})*(;[0-9]{1,3},[0-9]{1,3}( [0-9]{1,3},[0-9]{1,3})*)*$/.test(t)) return "";
+  var puntos = t.split(/[ ;]/);
+  if (puntos.length < CAM_FIRMA_MIN_PUNTOS) return "";
+  for (var i = 0; i < puntos.length; i++) {
+    var xy = puntos[i].split(",");
+    if (Number(xy[0]) > CAM_FIRMA_W || Number(xy[1]) > CAM_FIRMA_H) return "";
+  }
+  return t;
+}
+/** La hoja, creada con su cabecera si no existe. */
+function camHoja_(ss, nombre, cab) {
+  var ws = ss.getSheetByName(nombre);
+  if (!ws) {
+    ws = ss.insertSheet(nombre);
+    ws.getRange(1, 1, 1, cab.length).setValues([cab]);
+    ws.setFrozenRows(1);
+  }
+  return ws;
+}
+/** Filas de datos como objetos por cabecera, con su número de fila. */
+function camFilas_(ws) {
+  var vals = ws.getDataRange().getValues();
+  if (vals.length < 2) return [];
+  var cab = vals[0].map(function (h) { return camTxt_(h); });
+  var out = [];
+  for (var i = 1; i < vals.length; i++) {
+    var o = { _fila: i + 1 };
+    for (var c = 0; c < cab.length; c++) if (cab[c]) o[cab[c]] = vals[i][c];
+    out.push(o);
+  }
+  return out;
+}
+function camFecha_(v) { return v instanceof Date ? formatoCelda_(v, "yyyy-MM-dd") : camTxt_(v).slice(0, 10); }
+function camEscribir_(ws, fila, valores) {
+  if (fila > ws.getMaxRows()) ws.insertRowsAfter(ws.getMaxRows(), fila - ws.getMaxRows());
+  var rng = ws.getRange(fila, 1, 1, valores.length);
+  rng.setNumberFormat("@");               // como texto: «07:15» no es una hora de 1899 ni «610» un número
+  rng.setValues([valores]);
+}
+
+/** Punto de entrada: doPost lo llama cuando el envío trae «cam». */
+function camAccion_(payload) {
+  var op = camTxt_(payload.cam), nombre = camTxt_(payload.nombre);
+  if (CAM_NOMBRES.indexOf(nombre) === -1) return respond({ status: "error", message: "Chequeador no reconocido" });
+  var lock = LockService.getScriptLock();
+  try { lock.waitLock(25000); }
+  catch (eLock) { return respond({ status: "error", message: "Servidor ocupado, reintenta" }); }
+  try {
+    var ss = SpreadsheetApp.openById(SS_ID);
+    if (op === "reservar") return camReservar_(ss, nombre, payload.tanques);
+    if (op === "soltar" || op === "liberar") return camSoltar_(ss, nombre, camTxt_(payload.id), op);
+    if (op === "encuesta") return camEncuesta_(ss, nombre, payload);
+    return respond({ status: "error", message: "Operación desconocida" });
+  } catch (err) {
+    console.error("[CAM]", err.toString());
+    return respond({ status: "error", message: "Error interno. Intenta de nuevo." });
+  } finally {
+    try { SpreadsheetApp.flush(); } catch (_f) {}
+    lock.releaseLock();
+  }
+}
+
+function camReservar_(ss, nombre, tanques) {
+  if (nombre === CAM_SUPERVISOR) return respond({ status: "error", message: "El supervisor no escoge tanques." });
+  if (!Array.isArray(tanques) || !tanques.length || tanques.length > CAM_RESERVAR_MAX) return respond({ status: "error", message: "Lista de tanques inválida" });
+  var ws = camHoja_(ss, CAM_HOJA_RES, CAM_RES_CAB);
+  var activas = {};
+  camFilas_(ws).forEach(function (r) {
+    if (camTxt_(r.Estado) !== "Activa") return;
+    activas[camClaveTq_(camMod_(r["Módulo"]), camCorr_(r.Corrida), camTq_(r.Tanque))] = camTxt_(r.Chequeador);
+  });
+  var hoy = camHoy_(), hora = camHora_(), sello = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMddHHmmss");
+  var res = [], siguiente = ws.getLastRow() + 1;
+  tanques.forEach(function (t) {
+    var mod = camMod_(t && t.modulo), corr = camCorr_(t && t.corrida), tq = camTq_(t && t.tanque);
+    if (!mod || !corr || !tq) { res.push({ modulo: mod, corrida: corr, tanque: tq, estado: "invalido" }); return; }
+    var k = camClaveTq_(mod, corr, tq);
+    if (activas[k]) { res.push({ modulo: mod, corrida: corr, tanque: tq, estado: activas[k] === nombre ? "ya-tuyo" : "ocupado" }); return; }
+    var id = "R|" + k + "|" + sello;
+    camEscribir_(ws, siguiente++, [hoy, hora, nombre, mod, corr, "TQ " + tq, "Activa", "", "", id]);
+    activas[k] = nombre;
+    res.push({ modulo: mod, corrida: corr, tanque: tq, estado: "reservado", id: id });
+  });
+  return respond({ status: "ok", fecha: hoy, hora: hora, resultados: res });
+}
+
+function camSoltar_(ss, nombre, id, op) {
+  if (op === "liberar" && nombre !== CAM_SUPERVISOR) return respond({ status: "error", message: "Sólo el supervisor libera tanques." });
+  var ws = ss.getSheetByName(CAM_HOJA_RES);
+  var r = ws ? camFilas_(ws).filter(function (x) { return camTxt_(x.ID) === id; })[0] : null;
+  if (!r) return respond({ status: "error", message: "No existe esa reserva." });
+  if (camTxt_(r.Estado) !== "Activa") return respond({ status: "error", message: "Esa reserva ya no está activa." });
+  var hoy = camHoy_();
+  if (op === "soltar") {
+    if (camTxt_(r.Chequeador) !== nombre) return respond({ status: "error", message: "Ese tanque no es tuyo." });
+    if (camFecha_(r.Fecha) !== hoy) return respond({ status: "error", message: "Sólo se suelta el día en que se marcó: pide al supervisor que lo libere." });
+    var k = camClaveTq_(camMod_(r["Módulo"]), camCorr_(r.Corrida), camTq_(r.Tanque));
+    var wsE = ss.getSheetByName(CAM_HOJA_ENC);
+    var conEnc = wsE ? camFilas_(wsE).some(function (e) { return camClaveTq_(camMod_(e["Módulo"]), camCorr_(e.Corrida), camTq_(e.Tanque)) === k; }) : false;
+    if (conEnc) return respond({ status: "error", message: "Ese tanque ya tiene encuestas: pide al supervisor que lo libere." });
+  }
+  var cab = ws.getRange(1, 1, 1, ws.getLastColumn()).getValues()[0].map(function (h) { return camTxt_(h); });
+  var cE = cab.indexOf("Estado"), cF = cab.indexOf("Fecha de cierre"), cP = cab.indexOf("Cerrada por");
+  if (cE < 0 || cF < 0 || cP < 0) return respond({ status: "error", message: "La hoja de reservas no tiene su cabecera." });
+  camEscribir_(ws, r._fila, cab.map(function (h, i) {
+    if (i === cE) return op === "soltar" ? "Soltada" : "Liberada";
+    if (i === cF) return hoy;
+    if (i === cP) return nombre;
+    var v = r[h];
+    return v instanceof Date ? camFecha_(v) : (v === undefined ? "" : v);
+  }));
+  return respond({ status: "ok" });
+}
+
+function camEncuesta_(ss, nombre, payload) {
+  if (nombre === CAM_SUPERVISOR) return respond({ status: "error", message: "El supervisor no llena encuestas." });
+  var cab = payload.headers, filas = payload.rows;
+  if (!Array.isArray(cab) || cab.length < 8 || cab.length > 80 || cab[0] !== "Fecha" || cab[cab.length - 1] !== "ID")
+    return respond({ status: "error", message: "Encuesta inválida" });
+  if (!Array.isArray(filas) || !filas.length || filas.length > CAM_RESERVAR_MAX) return respond({ status: "error", message: "Encuesta inválida" });
+  // La firma, antes de tocar el libro: sin ella (en cualquier fila) no se escribe nada, ni la hoja se crea.
+  var cF = cab.indexOf("Firma");
+  if (cF === -1) return respond({ status: "error", message: "Esquema desactualizado: esta app no pide la firma. Actualízala." });
+  for (var j = 0; j < filas.length; j++) {
+    if (Array.isArray(filas[j]) && !camFirma_(filas[j][cF])) return respond({ status: "error", message: "Falta la firma: firma al final de la encuesta." });
+  }
+  var ws = camHoja_(ss, CAM_HOJA_ENC, cab);
+  var cabHoja = ws.getRange(1, 1, 1, ws.getLastColumn()).getValues()[0].map(function (h) { return camTxt_(h); });
+  if (cabHoja.join("|") !== cab.join("|")) return respond({ status: "error", message: "Esquema desactualizado en «" + CAM_HOJA_ENC + "»: actualiza la app." });
+  var wsR = ss.getSheetByName(CAM_HOJA_RES);
+  var mias = {};
+  (wsR ? camFilas_(wsR) : []).forEach(function (r) {
+    if (camTxt_(r.Estado) === "Activa" && camTxt_(r.Chequeador) === nombre) mias[camClaveTq_(camMod_(r["Módulo"]), camCorr_(r.Corrida), camTq_(r.Tanque))] = true;
+  });
+  var cM = cab.indexOf("Módulo"), cC = cab.indexOf("Corrida"), cT = cab.indexOf("Tanque"), cId = cab.length - 1;
+  var hoy = camHoy_(), hora = camHora_();
+  var porId = {};
+  camFilas_(ws).forEach(function (e) { porId[camTxt_(e.ID)] = e._fila; });
+  var siguiente = ws.getLastRow() + 1, res = [];
+  for (var i = 0; i < filas.length; i++) {
+    var f = filas[i];
+    if (!Array.isArray(f) || f.length !== cab.length) return respond({ status: "error", message: "Encuesta inválida" });
+    var mod = camMod_(f[cM]), corr = camCorr_(f[cC]), tq = camTq_(f[cT]);
+    var k = camClaveTq_(mod, corr, tq);
+    if (!mod || !corr || !tq || !mias[k]) { res.push({ modulo: mod, corrida: corr, tanque: tq, estado: "no-es-tuyo" }); continue; }
+    var id = "E|" + hoy + "|" + k;
+    var valores = f.map(function (v, c) {
+      if (c === 0) return hoy;
+      if (c === 1) return hora;
+      if (c === 2) return nombre;
+      if (c === cM) return mod;
+      if (c === cC) return corr;
+      if (c === cT) return "TQ " + tq;
+      if (c === cId) return id;
+      if (c === cF) return camFirma_(v);
+      return cleanCell(typeof v === "string" ? v.slice(0, 300) : v);
+    });
+    var fila = porId[id];
+    camEscribir_(ws, fila || siguiente, valores);
+    if (!fila) porId[id] = siguiente++;
+    res.push({ modulo: mod, corrida: corr, tanque: tq, estado: fila ? "reemplazada" : "guardada" });
+  }
+  return respond({ status: "ok", fecha: hoy, hora: hora, resultados: res });
 }
 
 // ── Sanitizar celda ──────────────────────────────────────
@@ -38102,7 +39367,7 @@ function _markFormDirty(){
   // Sólo módulos estándar (M01–M10, CIO): su modelo es collect()+saveE().
   // Lab/Mad/Bio/AsT tienen sus propios flujos y detección de pendientes.
   if(isLabMod(curMod) || isMadMod(curMod) || isBioMod(curMod) ||
-     isAstMod(curMod) || isMntMod(curMod)) return;
+     isAstMod(curMod) || isMntMod(curMod) || isCamMod(curMod)) return;
   _formDirty = true;
 }
 
