@@ -1372,7 +1372,7 @@ const MAD_SHEET     = {
   zonas:   "Maduración Zonas"
 };
 /* ZONAS DE DESOVE Y RESERVORIOS (2026-10-27, usuario) · temperatura y O₂ con el horario de las salas (temperatura cada 2 h,
-   O₂ cada 6 h), por TANQUE en las salas de desove y por ÁREA en los reservorios. Cada (zona, tanque) es una fila de la
+   O₂ cada 2 h desde el 2026-12-21; antes cada 6 h), por TANQUE en las salas de desove y por ÁREA en los reservorios. Cada (zona, tanque) es una fila de la
    grilla, y sólo se guardan y envían las que llevan alguna lectura: se llenan seguidos los tanques que estén en uso.
    🔑 HOJA PROPIA, «Maduración Zonas», con llave (Fecha, Zona, Tanque): en «Maduración Sala» se mezclarían con las salas en
    el tablero, el Saldo, Visitante y Planta, y su llave (Fecha, Sala) no distingue tanques. Un reservorio va sin tanque. */
@@ -1382,9 +1382,11 @@ const MAD_ZONAS = [
   { zona: "Sala desove/eclosión 2", tanques: 5 },
   { zona: "Reservorio 1",           tanques: 0 },
   { zona: "Reservorio 2",           tanques: 0 },
+  { zona: "Reservorio 3",           tanques: 0 },   // 2026-12-21 (usuario): «debajo de Reservorio 2»
   // 2026-11-26 (usuario) · tres áreas más, como los reservorios: una fila cada una, sin tanque.
   { zona: "Ambiente",               tanques: 0 },   // 2026-11-27 (usuario): antes «Colector»
   { zona: "RAS",                    tanques: 0 },
+  { zona: "Torre",                  tanques: 0 },   // 2026-12-21 (usuario): «debajo de la fila de RAS»
   { zona: "Agua de playa",          tanques: 0 }
 ];
 /** Las filas de la grilla de zonas, en su orden: { zona, tanque } (tanque "" en un reservorio). */
@@ -8169,6 +8171,9 @@ function algInsDesdeHoja(filas, corrida){
   const f0 = mias[0];
   m.corrida = c; m.modulos = algInsModulosDe(f0["Módulos"]); m.tecnico = algInsTxt(f0["Técnico"], 60); m.fecha = algInsFechaIso(f0.Fecha);
   m.hasta = algInsFechaIso(f0["Fecha hasta"]);
+  // 2026-12-21 (usuario: «Las guardadas») · la dosis que la corrida no trae guardada (un insumo que entró después, como
+  // Premasivos o el cloruro férrico) es la del Excel para SUS módulos, no la genérica: la de hoy para esa corrida.
+  m.params = algInsParamsExcel(algInsModulosTxt(m.modulos));
   m.dias = [];
   const vtxt = function(v){ const x = algInsNum(v); return (x === null || !isFinite(x)) ? "" : String(x); };
   mias.forEach(function(r){
@@ -8239,6 +8244,20 @@ function algInsEnRango(c, desde, hasta){
   if(String(desde || "").trim() !== "" && cmp(c, String(desde).trim()) < 0) return false;
   if(String(hasta || "").trim() !== "" && cmp(c, String(hasta).trim()) > 0) return false;
   return true;
+}
+/* 2026-12-21 (usuario: «Las de la hoja») · LAS CORRIDAS QUE LA 📑 BITÁCORA OFRECE PARA CORREGIR: las del resumen de la hoja
+   cuyo periodo toca el último mes, es decir, su «Fecha hasta» (o su Fecha, si no tiene periodo) cae a ALG_INS_BIT_DIAS días
+   o menos de `hoy`; una fecha futura también entra. Sin fecha legible, fuera. Conserva el orden del resumen. */
+const ALG_INS_BIT_DIAS = 30;
+function algInsDelUltimoMes(resumen, hoy, dias){
+  const h = algInsFechaIso(hoy);
+  if(!algInsFechaValida(h)) return [];
+  const n = (dias == null || !isFinite(Number(dias))) ? ALG_INS_BIT_DIAS : Number(dias);
+  const corte = new Date(Date.UTC(Number(h.slice(0, 4)), Number(h.slice(5, 7)) - 1, Number(h.slice(8, 10))) - n * 86400000).toISOString().slice(0, 10);
+  return (resumen || []).filter(function(r){
+    const f = algInsFechaValida(algInsFechaIso((r || {}).hasta)) ? algInsFechaIso(r.hasta) : algInsFechaIso((r || {}).fecha);
+    return algInsFechaValida(f) && f >= corte;
+  });
 }
 const ALG_INS_EXCEL_VARIAS_CAB = ["Corrida","Módulos","Técnico","Fecha","Fecha hasta","Producto","Unidad","Cepas","Fundas","Masivos","Premasivos","PBR","Total"];
 /** El Excel de varias corridas: una fila por corrida y producto, sólo los productos con algo calculado. */
@@ -8368,7 +8387,6 @@ function camModLbl(v){
   return n >= 1 && n <= 10 ? "M" + String(n).padStart(2, "0") : "";
 }
 function camCorr(v){ return camTxt(v).replace(/\.0+$/, ""); }
-function camEsNombre(n){ return CAM_CHEQUEADORES.indexOf(n) !== -1; }
 /** Fecha de una celda (texto «aaaa-mm-dd», «dd/mm/aaaa» o Date) → «aaaa-mm-dd»; si no se entiende, "". */
 function camIso(v){
   if(v instanceof Date && !isNaN(v)) return v.getFullYear() + "-" + String(v.getMonth() + 1).padStart(2, "0") + "-" + String(v.getDate()).padStart(2, "0");
@@ -8458,17 +8476,6 @@ function camEncuestaDesdeFila(o){
   e.firma = camTxt(o.Firma);
   return { fecha: camIso(o.Fecha), hora: camTxt(o.Hora), chequeador: camTxt(o.Chequeador), modulo: camModLbl(o["Módulo"]),
     corrida: camCorr(o.Corrida), tanque: camTqNum(o.Tanque), id: camTxt(o.ID), e: e };
-}
-/** Cuántos ítems salieron «Sí» y el mayor % de ellos (para pintar el seguimiento). */
-function camEncResumen(e){
-  let si = 0, max = null;
-  CAM_ITEMS.forEach(function(it){
-    if(camTxt(e.r[it.k]) !== "Sí") return;
-    si++;
-    const pc = camPct(e.p[it.k]);
-    if(pc !== null && (max === null || pc > max)) max = pc;
-  });
-  return { si: si, max: max };
 }
 /* El semáforo de una encuesta (2026-12-08, usuario): cuántas preguntas salieron «Sí» SOBRE las contestadas Sí/No
    («No se analizó» y las vacías no cuentan): «2/10». Cortes (decididos): ningún Sí = Excelente; hasta 1/4 = Bueno;
@@ -10297,6 +10304,7 @@ function renderBitacora(){
         </div>
       </div>
     </div>`;
+    _bitAinsMontar(fp);   // 🧪 2026-12-21 · las corridas de Insumos, también sin registros de Lab_Algas
     return;
   }
 
@@ -10381,6 +10389,65 @@ function renderBitacora(){
       </div>
     </div>
   </div>`;
+  _bitAinsMontar(fp);   // 🧪 2026-12-21 · las corridas de Insumos del último mes, debajo
+}
+/* 🧪 2026-12-21 (usuario) · LAS CORRIDAS DE INSUMOS, EN LA BITÁCORA, PARA CORREGIRLAS. Debajo de los registros de Lab_Algas,
+   las corridas de la hoja «Insumos Algas» cuyo periodo toca el último mes (algInsDelUltimoMes), guardadas desde cualquier
+   equipo («Las de la hoja»): se leen de la hoja, así que necesitan señal; sin ella se ve la última lectura de esta sesión.
+   ✏️ abre la corrida en la pestaña 🧪 Insumos con sus dosis guardadas («Las guardadas»), y «☁️ Guardar y sincronizar» la
+   REEMPLAZA entera en la hoja, como siempre. Si la corrida tiene un envío en la cola de este equipo, se abre ése: es lo más
+   nuevo. La hoja se relee al abrir la Bitácora si la última lectura tiene más de BIT_AINS_RELEER_MS, o con 🔄. */
+const BIT_AINS_RELEER_MS = 2 * 60 * 1000;
+let _bitAins = { hoja: null, ts: 0, leyendo: false, error: false };
+function _bitAinsMontar(fp){
+  if(!fp) return;
+  let box = document.getElementById("bit-ains");
+  if(!box){ box = document.createElement("div"); box.id = "bit-ains"; fp.appendChild(box); }
+  _bitAinsPintar();
+  if(!_bitAins.leyendo && Date.now() - _bitAins.ts > BIT_AINS_RELEER_MS) bitAinsLeer();
+}
+async function bitAinsLeer(){
+  if(_bitAins.leyendo) return;
+  _bitAins.leyendo = true; _bitAins.error = false; _bitAinsPintar();
+  let hoja = null;
+  try{ hoja = await _madHojaFresca(ALG_INS_SHEET); }catch(_){ hoja = null; }
+  _bitAins.leyendo = false;
+  if(hoja){ _bitAins.hoja = hoja; _bitAins.ts = Date.now(); } else _bitAins.error = true;
+  _bitAinsPintar();
+}
+function _bitAinsHTML(){
+  const cab = '<div class="fc" style="margin-top:12px"><div class="fc-h"><div class="fc-t">🧪 Insumos · corridas del último mes</div>'
+    + '<button class="btn" type="button" onclick="bitAinsLeer()" title="Vuelve a leer la hoja" style="font-size:11px">🔄 Actualizar</button></div><div class="fc-b">';
+  const pie = '<div style="margin-top:8px;font-size:10.5px;color:var(--tx3);line-height:1.6">ℹ️ Las corridas de la hoja «' + escapeHtml(ALG_INS_SHEET) + '» de los últimos ' + ALG_INS_BIT_DIAS
+    + ' días (por su «Fecha hasta», o su fecha si no tiene periodo), guardadas desde cualquier equipo. Usa <b>✏️ Editar</b> para abrirla en 🧪 Insumos, corregirla y volver a guardarla: al guardar, reemplaza entera la de la hoja.</div></div></div>';
+  if(!_bitAins.hoja){
+    return cab + (_bitAins.leyendo ? '<div style="font-size:12px;color:#64748b">⏳ Leyendo la hoja…</div>'
+      : '<div style="font-size:12px;color:#92400e">No se pudo leer la hoja (sin señal o sin GAS). Pulsa 🔄 Actualizar cuando haya conexión.</div>') + pie;
+  }
+  const lista = algInsDelUltimoMes(algInsResumenHoja(_bitAins.hoja), today());
+  const aviso = _bitAins.leyendo ? '<div style="font-size:11px;color:#64748b;margin-bottom:6px">⏳ Actualizando…</div>'
+    : _bitAins.error ? '<div style="font-size:11px;color:#92400e;margin-bottom:6px">⚠ No se pudo volver a leer la hoja: se muestra la última lectura.</div>' : '';
+  if(!lista.length) return cab + aviso + '<div style="font-size:12px;color:#64748b">No hay corridas del último mes en la hoja.</div>' + pie;
+  const filas = lista.map(function(r){
+    return '<tr><td style="font-weight:700">' + escapeHtml(r.corrida) + '</td><td>' + escapeHtml(algInsPeriodoTxt(r.fecha, r.hasta)) + '</td><td>' + escapeHtml(r.modulos || "—") + '</td><td>' + escapeHtml(r.tecnico || "—") + '</td>'
+      + '<td><button class="btn" type="button" data-c="' + escapeHtml(r.corrida) + '" onclick="bitAinsEditar(this.getAttribute(\'data-c\'))" title="Abrir esta corrida en 🧪 Insumos para corregirla" style="font-size:11px">✏️ Editar</button></td></tr>';
+  }).join("");
+  return cab + aviso + '<div class="tw"><table class="ft" style="font-size:12px"><thead><tr><th>Corrida</th><th>Periodo</th><th>Módulos</th><th>Técnico</th><th></th></tr></thead><tbody>' + filas + '</tbody></table></div>' + pie;
+}
+function _bitAinsPintar(){ const b = document.getElementById("bit-ains"); if(b) b.innerHTML = _bitAinsHTML(); }
+function bitAinsEditar(c){
+  const cc = algInsTxt(c, 20); if(!cc) return;
+  // Lo que haya sin guardar en la ficha (abierta en esta sesión o en su borrador) se pierde: se pregunta antes.
+  const antes = _algInsEst || _algInsBorrLeer();
+  if(antes && antes.sucio && !confirm("La ficha 🧪 Insumos tiene cambios sin guardar" + (antes.cargadaDe ? " (corrida " + antes.cargadaDe + ")" : "") + ".\nSe reemplazarán por la corrida " + cc + ". ¿Seguir?")) return;
+  const cola = _algInsDeCola(cc);
+  const m = cola || (_bitAins.hoja ? algInsDesdeHoja(_bitAins.hoja, cc) : null);
+  if(!m){ toast("La corrida " + cc + " ya no está en lo leído de la hoja. Pulsa 🔄 Actualizar.", "warn", 5000); return; }
+  selTab("insalgas");   // monta la ficha si aún no lo estaba
+  if(!_algInsEst) _algInsEst = _algInsEstNuevo();
+  if(_bitAins.hoja) _algInsEst.hoja = _bitAins.hoja;   // para el cuadro de corridas guardadas de la ficha
+  _algInsCargar(m, cola ? "cola" : "hoja");
+  toast("Corrida " + cc + (cola ? " abierta desde la cola de este dispositivo" : " abierta desde la hoja") + ": corrígela y pulsa ☁️ Guardar y sincronizar.", "info", 5000);
 }
 
 /* ── PDF de la Bitácora · un PDF por día con todos los registros ── */
@@ -11961,7 +12028,8 @@ async function madTqCopiarWsp(){
 // día; Nauplios/Hembra = N5 ÷ desoves y Fertilidad = N2 ÷ huevos, sobre los desoves que ya tienen N5 / N2.
 const MAD_RES_TEMPS = ["Temperatura 2:00","Temperatura 4:00","Temperatura 6:00","Temperatura 8:00","Temperatura 10:00","Temperatura 12:00",
   "Temperatura 14:00","Temperatura 16:00","Temperatura 18:00","Temperatura 20:00","Temperatura 22:00","Temperatura 0:00"];
-const MAD_RES_OXIGENOS = ["Oxígeno 06:00","Oxígeno 12:00","Oxígeno 18:00","Oxígeno 00:00"];
+const MAD_RES_OXIGENOS = ["Oxígeno 02:00","Oxígeno 04:00","Oxígeno 06:00","Oxígeno 08:00","Oxígeno 10:00","Oxígeno 12:00",
+  "Oxígeno 14:00","Oxígeno 16:00","Oxígeno 18:00","Oxígeno 20:00","Oxígeno 22:00","Oxígeno 00:00"];   // cada 2 h desde el 2026-12-21
 const MAD_RES_MAX_TRAT = 5;
 function _madResNum(v){ const t=madLibroTxt(v); if(t==="") return null; const n=Number(t); return isFinite(n) ? n : null; }
 function _madResR2(n){ return Math.round(n*100)/100; }
@@ -23208,10 +23276,17 @@ async function _madReproRegistrarElegidas(seq){
 
 // ── Render Salas — GRILLA tipo Parámetros ─────────────
 // Las 7 salas son filas fijas. Columnas: Estado, RAS, 12 Temperaturas
-// (cada 2h), 4 Oxígenos (cada 6h). Un indicador ⏳/✅ por sala.
+// (cada 2h), 12 Oxígenos (cada 2h desde el 2026-12-21; antes 4, cada 6h). Un indicador ⏳/✅ por sala.
 // Sin historial visual — la grilla ES la vista del día.
 const _SALA_TEMP_KEYS = ["temp_02","temp_04","temp_06","temp_08","temp_10","temp_12","temp_14","temp_16","temp_18","temp_20","temp_22","temp_00"];
-const _SALA_OX_KEYS   = ["ox_06","ox_12","ox_18","ox_00"];
+/* 2026-12-21 (usuario: «que el registro de oxígeno sea como el de temperatura … cada dos horas») · el O₂, 12 lecturas, a las
+   horas de la temperatura y en su orden (02:00 … 00:00), en las salas y en las zonas de desove y reservorios. En la HOJA, las
+   cuatro de antes (_SALA_OX_ANTES: 06, 12, 18 y 00) se quedan en su columna y las ocho nuevas (_SALA_OX_NUEVAS) van AL FINAL
+   (usuario: «Nuevas al final»): las llaves son posicionales y así las filas que ya existen no se tocan (ver buildMadPayload).
+   La columna de cada una: «Oxígeno HH:00», como las de antes (en buildMadPayload van escritas, como todas sus cabeceras). */
+const _SALA_OX_KEYS   = ["ox_02","ox_04","ox_06","ox_08","ox_10","ox_12","ox_14","ox_16","ox_18","ox_20","ox_22","ox_00"];
+const _SALA_OX_ANTES  = ["ox_06","ox_12","ox_18","ox_00"];
+const _SALA_OX_NUEVAS = _SALA_OX_KEYS.filter(function(k){ return _SALA_OX_ANTES.indexOf(k) === -1; });
 /* 2026-12-10 (usuario) · LA TEMPERATURA AMBIENTE, cada 2 horas: «a lado de cada hora … otra columna denominada: Amb.», la de la
    sala y a su lado la del ambiente. Una por cada hora de temperatura, en el MISMO orden; mismo rango (0–40 °C) y misma regla:
    fuera de rango se marca y no se guarda. En la hoja van AL FINAL (ver buildMadPayload): la llave es posicional [0,1]. */
@@ -23325,7 +23400,7 @@ function renderMadSalas(){
             <th>RAS</th>
             <th>Toneladas<br><span style="font-weight:400;font-size:9px">por tanque</span></th>
             <th colspan="${3*_SALA_TEMP_KEYS.length}" class="thg">Temperatura (°C) · cada 2 horas · sala, Ent. (entrada del agua) y Amb. (ambiente)</th>
-            <th colspan="4" class="thg2">O₂ (mg/L) · cada 6 horas</th>
+            <th colspan="${_SALA_OX_KEYS.length}" class="thg2">O₂ (mg/L) · cada 2 horas</th>
           </tr>
           <tr>
             <!-- ⚠ un <th> vacío por CADA columna anterior a las temperaturas (Sala · St ·
@@ -23748,7 +23823,7 @@ function clearMadSalasGrid(){
 
 /* ══════════════════════════════════════════
    MADURACIÓN · ZONAS DE DESOVE Y RESERVORIOS (2026-10-27, usuario)
-   Temperatura (cada 2 h) y O₂ (cada 6 h) por (zona, tanque), en una tabla DENTRO de 🏠 Salas: misma fecha, mismos
+   Temperatura (cada 2 h) y O₂ (cada 2 h desde el 2026-12-21; antes cada 6 h) por (zona, tanque), en una tabla DENTRO de 🏠 Salas: misma fecha, mismos
    botones y mismas reglas que las salas (fuera de rango no se guarda; una lectura borrada se guarda borrada). Va a su
    hoja, «Maduración Zonas» (MAD_SHEET.zonas), por la puerta del sello: es hoja NUEVA y un GAS anterior la rechazaría.
    La tabla vive en #fp-zonas, dentro de #fp-salas: el pegado (madGridPaste) la trata como grilla propia, con sus
@@ -23802,7 +23877,7 @@ function _madZonasTablaHTML(fecha){
             <th style="min-width:34px">Tanque</th>
             <th style="min-width:28px">St</th>
             <th colspan="12" class="thg">Temperatura (°C) · cada 2 horas</th>
-            <th colspan="4" class="thg2">O₂ (mg/L) · cada 6 horas</th>
+            <th colspan="${_SALA_OX_KEYS.length}" class="thg2">O₂ (mg/L) · cada 2 horas</th>
           </tr>
           <tr>
             <!-- ⚠ un <th> vacío por CADA columna anterior a las temperaturas (Zona · Tanque · St). -->
@@ -23916,7 +23991,7 @@ function _madZonasPdfHTML(zList){
   if(!zList || !zList.length) return "";
   const headers = ['#','Fecha','Zona','Tanque',
     'T 02:00','T 04:00','T 06:00','T 08:00','T 10:00','T 12:00','T 14:00','T 16:00','T 18:00','T 20:00','T 22:00','T 00:00',
-    'O₂ 06:00','O₂ 12:00','O₂ 18:00','O₂ 00:00','Estado sync'];
+    ].concat(_SALA_OX_KEYS.map(function(k){ return 'O₂ ' + k.slice(3) + ':00'; }), ['Estado sync']);
   const filas = zList.map(function(r, idx){
     const d = r.data || {};
     const st = r.synced ? '<b style="color:#166534">✔ Sinc.</b>' : '<b style="color:#92400e">⏳ Pend.</b>';
@@ -25413,7 +25488,7 @@ function downloadMadPDF(ficha){
        función y el PDF salió con las columnas corridas. Si tocas esta lista, baja a rowsHtml. */
     headers = ['#','Fecha','Sala','Estado','Estado por lote','RAS','Ton',
       'T 02:00','T 04:00','T 06:00','T 08:00','T 10:00','T 12:00','T 14:00','T 16:00','T 18:00','T 20:00','T 22:00','T 00:00',
-      'O₂ 06:00','O₂ 12:00','O₂ 18:00','O₂ 00:00'].concat(_SALA_AMB_KEYS.map(function(k){ const h = k.replace("amb_",""); return 'Amb ' + h + ':00'; }), _SALA_ENT_KEYS.map(function(k){ return 'Ent ' + k.replace("ent_","") + ':00'; }), ['Estado sync']);
+      'O₂ 06:00','O₂ 12:00','O₂ 18:00','O₂ 00:00'].concat(_SALA_OX_NUEVAS.map(function(k){ return 'O₂ ' + k.slice(3) + ':00'; }), _SALA_AMB_KEYS.map(function(k){ const h = k.replace("amb_",""); return 'Amb ' + h + ':00'; }), _SALA_ENT_KEYS.map(function(k){ return 'Ent ' + k.replace("ent_","") + ':00'; }), ['Estado sync']);
     rowsHtml = list.map((r, idx) => {
       const d = r.data || {};
       const st = r.synced ? '<b style="color:#166534">✔ Sinc.</b>' : '<b style="color:#92400e">⏳ Pend.</b>';
@@ -25441,7 +25516,7 @@ function downloadMadPDF(ficha){
         <td>${pdfVal(d.ox_12)}</td>
         <td>${pdfVal(d.ox_18)}</td>
         <td>${pdfVal(d.ox_00)}</td>
-        ${_SALA_AMB_KEYS.concat(_SALA_ENT_KEYS).map(function(k){ return '<td>' + pdfVal(d[k]) + '</td>'; }).join('')}
+        ${_SALA_OX_NUEVAS.concat(_SALA_AMB_KEYS, _SALA_ENT_KEYS).map(function(k){ return '<td>' + pdfVal(d[k]) + '</td>'; }).join('')}
         <td>${st}</td>
       </tr>`;
     }).join('');
@@ -25595,14 +25670,17 @@ function buildMadPayload(ficha, records){
         "Temperatura ambiente 2:00","Temperatura ambiente 4:00","Temperatura ambiente 6:00","Temperatura ambiente 8:00","Temperatura ambiente 10:00","Temperatura ambiente 12:00","Temperatura ambiente 14:00","Temperatura ambiente 16:00","Temperatura ambiente 18:00","Temperatura ambiente 20:00","Temperatura ambiente 22:00","Temperatura ambiente 0:00",
         /* 2026-12-10 noche · la temperatura de ENTRADA del agua (12), detrás de las de ambiente por lo mismo. La hoja pasa de 34
            a 46 columnas: LIMITS.mad.maxCols sube a 52 en el GAS. */
-        "Temperatura entrada 2:00","Temperatura entrada 4:00","Temperatura entrada 6:00","Temperatura entrada 8:00","Temperatura entrada 10:00","Temperatura entrada 12:00","Temperatura entrada 14:00","Temperatura entrada 16:00","Temperatura entrada 18:00","Temperatura entrada 20:00","Temperatura entrada 22:00","Temperatura entrada 0:00"],
+        "Temperatura entrada 2:00","Temperatura entrada 4:00","Temperatura entrada 6:00","Temperatura entrada 8:00","Temperatura entrada 10:00","Temperatura entrada 12:00","Temperatura entrada 14:00","Temperatura entrada 16:00","Temperatura entrada 18:00","Temperatura entrada 20:00","Temperatura entrada 22:00","Temperatura entrada 0:00"]
+        /* 2026-12-21 · el O₂ cada 2 h: las 8 lecturas nuevas (_SALA_OX_NUEVAS), detrás de las de entrada por lo mismo que ellas.
+           La hoja pasa de 46 a 54 columnas: LIMITS.mad.maxCols sube a 60 en el GAS. */
+        .concat(["Oxígeno 02:00","Oxígeno 04:00","Oxígeno 08:00","Oxígeno 10:00","Oxígeno 14:00","Oxígeno 16:00","Oxígeno 20:00","Oxígeno 22:00"]),   // las de _SALA_OX_NUEVAS, en su orden
       rows: records.map(r => {
         const d = r.data || {};
         return [d.fecha, d.sala, d.estado,
           num(d.temp_02), num(d.temp_04), num(d.temp_06), num(d.temp_08), num(d.temp_10), num(d.temp_12),
           num(d.temp_14), num(d.temp_16), num(d.temp_18), num(d.temp_20), num(d.temp_22), num(d.temp_00),
           num(d.ox_06), num(d.ox_12), num(d.ox_18), num(d.ox_00), d.ras,
-          d.estado_lote || "", num(d.toneladas)].concat(_SALA_AMB_KEYS.concat(_SALA_ENT_KEYS).map(function(k){ return num(d[k]); }));
+          d.estado_lote || "", num(d.toneladas)].concat(_SALA_AMB_KEYS.concat(_SALA_ENT_KEYS, _SALA_OX_NUEVAS).map(function(k){ return num(d[k]); }));
       })
     };
   }
@@ -25614,13 +25692,15 @@ function buildMadPayload(ficha, records){
       sheetName: "Maduración Zonas",
       headers: ["Fecha","Zona","Tanque",
         "Temperatura 2:00","Temperatura 4:00","Temperatura 6:00","Temperatura 8:00","Temperatura 10:00","Temperatura 12:00","Temperatura 14:00","Temperatura 16:00","Temperatura 18:00","Temperatura 20:00","Temperatura 22:00","Temperatura 0:00",
-        "Oxígeno 06:00","Oxígeno 12:00","Oxígeno 18:00","Oxígeno 00:00"],
+        "Oxígeno 06:00","Oxígeno 12:00","Oxígeno 18:00","Oxígeno 00:00"]
+        // 2026-12-21 · las 8 lecturas nuevas de O₂, AL FINAL (la firma «Oxígeno 00:00» sigue en la 19): la hoja pasa de 19 a 27.
+        .concat(["Oxígeno 02:00","Oxígeno 04:00","Oxígeno 08:00","Oxígeno 10:00","Oxígeno 14:00","Oxígeno 16:00","Oxígeno 20:00","Oxígeno 22:00"]),   // las de _SALA_OX_NUEVAS, en su orden
       rows: records.map(r => {
         const d = r.data || {};
         return [d.fecha, d.zona, int(d.tanque),
           num(d.temp_02), num(d.temp_04), num(d.temp_06), num(d.temp_08), num(d.temp_10), num(d.temp_12),
           num(d.temp_14), num(d.temp_16), num(d.temp_18), num(d.temp_20), num(d.temp_22), num(d.temp_00),
-          num(d.ox_06), num(d.ox_12), num(d.ox_18), num(d.ox_00)];
+          num(d.ox_06), num(d.ox_12), num(d.ox_18), num(d.ox_00)].concat(_SALA_OX_NUEVAS.map(function(k){ return num(d[k]); }));
       })
     };
   }
@@ -33667,7 +33747,7 @@ const MIC_LVL_TXT = { v:"Mínimo", y:"Leve", o:"Moderado", r:"Elevado" };
    para todo. La MISMA tabla que el tablero (`unidadUFC` en src/views/microbiologia/data.js, H-011): el AGUA por mL, el
    ANIMAL por gramo y la SUPERFICIE (hisopados y placa ambiental) por placa; Larvicultura · Muestra y · Despacho según su
    tipo de muestra; Externas y Maduración · Despacho según su Tipo, y sin él «UFC» a secas. Lo vigila
-   micUnidad.paridad.test.js, que compara las dos tablas formato a formato. Sólo el RÓTULO: el valor no cambia. */
+   src/views/registros/lib/micUnidad.test.js, que compara las dos tablas formato a formato. Sólo el RÓTULO: el valor no cambia. */
 const MIC_UNIDAD_FORMATO = {
   reservorios:"mL", "mad-agua":"mL", ras:"mL", "agua-mar":"mL", "agua-limpia-mar":"mL", "algas-mensual":"mL", "algas-r":"mL",
   artemia:"g", "mad-principal":"g", "mad-ensayo":"g", "alim-vivo":"g",
@@ -37011,11 +37091,12 @@ function GAS(){
 // suite en rojo, y la propia prueba dice el sello nuevo. Por eso ?p=ver no puede mentir.
 // Para saber si el GAS desplegado es el del repo: ⚙ Config → Probar conexión, o abrir
 // la URL del Web App con ?p=ver y comparar con esta línea.
-const GAS_VERSION = "2fcb0862c21c";
+const GAS_VERSION = "b36a698fbfa5";
 
 // ── LO QUE ESTE GAS SABE HACER (2026-09-14) ─────────────────────────
-// Va en ?p=ver junto al sello: es lo que un cliente tiene que saber ANTES de enviar. Un GAS que
-// no nombra una capacidad no la tiene.
+// Va en ?p=ver junto al sello. Hoy NINGÚN cliente la lee: la única compuerta de la app antes de enviar es el
+// sello (2026-12-21). La consultan quien abre ?p=ver y el utillaje de diagnóstico, para saber qué hojas
+// conoce el GAS desplegado. Un GAS que no nombra una capacidad no la tiene.
 //  · "matriz-cuaterna" (2026-09-16): la MATRIZ se llavea por (Trovan · Piscina · Código genético ·
 //    Lote), así que el mismo chip admite varios individuos. Sustituye a "matriz-reciclaje", que
 //    nombraba la regla anterior: un chip = una hembra viva, y sólo se reutilizaba el de una muerta.
@@ -37105,7 +37186,8 @@ const LIMITS = {
   // Subido de 32 a 40 el 2026-12-10: Sala gana la temperatura AMBIENTE de cada hora (12 columnas al final), y pasa a ser
   // más ancha que el tope anterior; con 40 queda el mismo margen de seis que se quiso al subirlo a 32.
   // Subido de 40 a 52 el 2026-12-10 noche: la temperatura de ENTRADA (12 más) la deja en 46; mismo margen de seis.
-  mad:     { maxRows: 1000, maxCols: 52 },
+  // Subido de 52 a 60 el 2026-12-21: el O2 cada 2 h (8 columnas más al final) la deja en 54; mismo margen de seis.
+  mad:     { maxRows: 1000, maxCols: 60 },
   // Biomol: 23 columnas desde 2026-08-23 (las 19 anteriores MENOS la pareja
   // genérica, que se retiró, MÁS el Ct y las copias de WSSV, IHHNV y AHPND/EMS).
   // maxCols subió de 20 a 32 con holgura, y el despliegue lo lleva desde el 2026-08-24.
