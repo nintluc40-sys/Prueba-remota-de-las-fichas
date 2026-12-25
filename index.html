@@ -1076,6 +1076,9 @@ td.gridsel-cell{background:rgba(0,191,165,.18)!important;outline:1.5px solid var
         • <em>Marea</em> → Mareas (reemplazo por fecha)<br>
         • <em>Registro_Desinfección</em> → Desinfección M01–M10 + CIO (upsert por Fecha+Módulo+Tipo+Categoría+Elemento)<br>
         • <em>Microbiología</em> / <em>Calidad de Agua</em> / <em>Patología en Fresco</em> → módulo Microbiología (reemplazo por sesión)<br>
+        • <em>Maduración Insumos</em> → Insumos de Maduración (reemplazo por Fecha + Turno + Fecha hasta)<br>
+        • <em>Insumos Algas</em> → Insumos de Lab. Algas (reemplazo por Corrida)<br>
+        • <em>Camaronera Reservas</em> / <em>Camaronera Encuestas</em> → ficha Chequeador (se escriben sólo desde ella)<br>
         • <em>Mantenimiento Trabajos</em> / <em>Mantenimiento Lecturas</em> → módulo Mantenimiento (por ID)<br>
         <em>Mantenimiento Equipos</em> y <em>Mantenimiento Plan</em> no las escribe la app: se llenan a mano en el libro.
       </div>
@@ -1436,6 +1439,7 @@ const AST_COMPLETA_STAGES = ["N5","Z1","Z2","Z3","M1","M2","M3"];
 const AST_INTESTINO_OPTS  = ["Bueno","Regular","Malo"];
 const AST_ACTIVIDAD_OPTS  = ["Alta","Media","Baja"];
 const AST_CONDICION_OPTS  = ["Óptima","Alerta","Crítica"];
+const OBS_MAX = 500;   // letras de una observación: lo que guarda el GAS de cada celda
 const AST_OBS_OPTS = [
   "Larvas de estadío previo","Intestino vacío elevado","Mudas abundantes",
   "No viables elevados","Deformidades relevantes","Baja actividad","Canibalismo",
@@ -2881,7 +2885,7 @@ function buildDatosPayload(m, includeFichas, opts){
       agua["e_"+i], agua["cm_"+i], agua["tr_"+i], agua["ep_"+i],
       agua["sc_"+i], agua["rc_"+i], agua["ob_"+i], agua["tn_"+i]
     ];
-    // Un Lote arrastrado por la memoria de 30 d (congelado) NO debe, por sí
+    // Un Lote arrastrado por la memoria de 25 d (STDLOTE_TTL, congelado) NO debe, por sí
     // solo, crear una fila en la hoja: un tanque inactivo hoy quedaría con
     // Fecha+Tanque+Lote y nada más. Por eso el chequeo de "tiene datos" ignora
     // los dos campos de Lote (pob.lt_i = índice 2, plg.lt_i = índice 23 del
@@ -2903,7 +2907,8 @@ function buildDatosPayload(m, includeFichas, opts){
       // este cliente solo aporta "% Mortalidad" (mo_i, más abajo).
       decCo(firstVal(pob["sv_"+i], desp["sv_"+i])), "", pobReal,        // 4-6 Supervivencia (coma decimal es-EC) / Mortalidad / Población
       pob["lt_"+i] || plg["lt_"+i] || "",                                // 7 Lote
-      desp["e_"+i] || cal["e_"+i] || pob["e_"+i] || agua["e_"+i] || "", // 8 Estadío
+      // 2026-12-25 (punto 54; usuario: «No enviarlo y rotularlo») · el de Peso NO viaja: enviada sola pisaría el de Calidad o Población de otra tablet
+      desp["e_"+i] || cal["e_"+i] || pob["e_"+i] || agua["e_"+i] || "",                     // 8 Estadío
       pv(cal,"ll_"+i), pv(cal,"sl_"+i), pv(cal,"va_"+i),                 // 9-11 Intestino
       pv(cal,"df_"+i), pv(cal,"rt_"+i), pv(cal,"mo_"+i),                 // 12-14 Deformidad/Retraso/% Mort
       pv(cal,"hg_"+i), pv(cal,"nv_"+i), pv(cal,"op_"+i),                 // 15-17 Hongos/% NoViab/% Opac
@@ -2937,7 +2942,9 @@ function buildControlPayload(m, dato){
   // SECURITY: validate and sanitize fields before payload
   const fechaStr = isValidDate(par.fecha||"") ? par.fecha : today();
   const corrida  = sanitizeStr(par.corrida || "");
-  const obs      = sanitizeStr(par.obs || "");
+  /* 2026-12-25 (diagnóstico, punto 9; usuario: «Hasta 500 letras») · las observaciones se cortaban a 200 sin aviso. Ahora viajan hasta
+     OBS_MAX (el tope del GAS, cleanCell) y su casilla no deja escribir más. La de por tanque de Calidad de Agua sigue en 200 (15-10). */
+  const obs      = sanitizeStr(par.obs || "", OBS_MAX);
   const _tqLbl = (i) => _tqn[i] || ("TQ " + (i+1));
 
   const headers = ["Fecha","Hora","Corrida","Módulo","Tanque","OD","Temperatura","Observacion"];
@@ -4115,7 +4122,7 @@ async function _syncAllCuerpo(){
     /* R2 (2026-09-17) · el portón del sello se pregunta UNA vez para toda la pulsación —Tanques y las fichas de
        formulario (MAD_LOC_FICHAS)—, por la misma lección de PE1.4 que se explica más abajo. Se declara aquí porque Tanques va primero. */
     let _gasLoc;
-    // ── Maduración: sincroniza pendientes ficha por ficha (Salas/Tanques/Lotes) ──
+    // ── Maduración: sincroniza pendientes ficha por ficha (MAD_FICHAS) ──
     for(const f of MAD_FICHAS){
       let pending = loadMad(f).filter(r => !r.synced);
       // Auditoría de la A (2026-11-05) · los partes de días ya quitados que nadie confirmó: se pregunta, ANTES de dar nada por enviado.
@@ -5694,7 +5701,7 @@ function renderCalidad(){
         <div class="mf"><label>Módulo</label><input value="${mLabel(curMod)}" readonly></div>
         <div class="mf"><label>Corrida</label><input name="corrida" value="${_corrida}" placeholder="Ej. 552"></div>
         <div class="mf"><label>Fecha</label><input type="date" name="fecha" value="${d.fecha||today()}"></div>
-        <div class="mf"><label>Hora</label><input type="time" name="hora" value="${ev(d,'hora',nowT())}"></div>
+        <div class="mf"><label>Hora · no va a la hoja</label><input type="time" name="hora" value="${ev(d,'hora',nowT())}"></div>
       </div>
       <div class="tw"><table class="ft">
         <thead>
@@ -5767,14 +5774,14 @@ function renderPlg(){
         <div class="mf"><label>Módulo</label><input value="${mLabel(curMod)}" readonly></div>
         <div class="mf"><label>Fecha</label><input type="date" name="fecha" value="${d.fecha||today()}"></div>
         <div class="mf"><label>Corrida</label><input name="corrida" value="${_corrida}" placeholder="Ej. 552"></div>
-        <div class="mf"><label>N° Siembra</label><input name="siembra" value="${ev(d,'siembra')}" placeholder="1"></div>
+        <div class="mf"><label>N° Siembra · no va a la hoja</label><input name="siembra" value="${ev(d,'siembra')}" placeholder="1"></div>
       </div>
       <div class="tw"><table class="ft">
         <thead>
           <tr>
             <th class="tqh">Tanque</th>
             <th>Lote</th>
-            <th>Estadio</th>
+            <th>Estadio · no va a la hoja</th>
             <th>PL / Gramo</th>
             <th>Plg (manual)</th>
           </tr>
@@ -5824,7 +5831,7 @@ function renderParams(){
         <div class="mf"><label>Módulo</label><input value="${mLabel(curMod)}" readonly></div>
         <div class="mf"><label>Fecha</label><input type="date" name="fecha" value="${d.fecha||today()}"></div>
         <div class="mf"><label>Corrida</label><input name="corrida" value="${_corrida}" placeholder="Ej. 552"></div>
-        <div class="mf"><label>Estadío</label><input name="estadio" value="${evU(d,'estadio')}" placeholder="Ej. PL1" style="text-transform:uppercase" oninput="upInp(this)"></div>
+        <div class="mf"><label>Estadío · no va a la hoja</label><input name="estadio" value="${evU(d,'estadio')}" placeholder="Ej. PL1" style="text-transform:uppercase" oninput="upInp(this)"></div>
       </div>
       <div class="tw"><table class="ft" style="font-size:10.5px">
         <thead>
@@ -5835,8 +5842,8 @@ function renderParams(){
       </table></div>
       <div class="ffoot">
         <div class="ff" style="min-width:260px"><label>Observaciones del turno</label>
-          <textarea name="obs" placeholder="Notas generales…">${escapeHtml(d.obs||"")}</textarea></div>
-        <div class="ff"><label>Técnico Responsable</label>
+          <textarea name="obs" maxlength="500" placeholder="Notas generales…">${escapeHtml(d.obs||"")}</textarea></div>
+        <div class="ff"><label>Técnico Responsable · no va a la hoja</label>
           <input name="tec" value="${tec}" placeholder="Nombre del técnico"></div>
       </div>
       ${saveArea("params")}
@@ -5920,13 +5927,13 @@ function renderPoblacion(){
       <div class="meta">
         <div class="mf"><label>Módulo</label><input value="${mLabel(curMod)}" readonly></div>
         <div class="mf"><label>Fecha</label><input type="date" name="fecha" value="${d.fecha||today()}"></div>
-        <div class="mf"><label>Hora</label><input type="time" name="hora" value="${ev(d,'hora',nowT())}"></div>
+        <div class="mf"><label>Hora · no va a la hoja</label><input type="time" name="hora" value="${ev(d,'hora',nowT())}"></div>
         <div class="mf"><label>Corrida</label><input name="corrida" value="${_corrida}" placeholder="Ej. 552"></div>
         <div class="mf"><label>CTA Sembrada</label>
           <input type="number" name="cta" value="${csTotal>0?csTotal:""}" readonly
             style="background:#f0fdf4;color:#065f46;font-weight:700;font-family:var(--mono)"
             title="Calculado automáticamente: suma de la Cantidad Sembrada (CS) de todos los tanques (en miles)."></div>
-        <div class="mf"><label>N° Siembra</label><input name="siembra" value="${ev(d,'siembra')}" placeholder="1"></div>
+        <div class="mf"><label>N° Siembra · no va a la hoja</label><input name="siembra" value="${ev(d,'siembra')}" placeholder="1"></div>
       </div>
       <div style="background:#f0fdf4;border:1.5px solid #86efac;border-radius:8px;padding:7px 12px;margin-bottom:10px;font-size:11px;color:#065f46;display:flex;align-items:center;gap:8px">
         <span style="font-size:16px">ℹ️</span>
@@ -5967,7 +5974,7 @@ function renderPoblacion(){
             title="Calculado automáticamente: promedio de % Mortalidad por tanque desde la ficha de Calidad Larvaria"></div>
       </div>
       <div class="ffoot">
-        <div class="ff" style="min-width:260px"><label>Observaciones</label>
+        <div class="ff" style="min-width:260px"><label>Observaciones · no va a la hoja</label>
           <textarea name="obs" placeholder="Notas adicionales…">${escapeHtml(d.obs||"")}</textarea></div>
         <div class="ff"><label>Técnico Responsable</label>
           <input name="tec" value="${tec}" placeholder="Nombre del técnico"></div>
@@ -6203,7 +6210,7 @@ function renderCalidadAgua(){
         <div class="mf"><label>Módulo</label><input value="${mLabel(curMod)}" readonly></div>
         <div class="mf"><label>Fecha</label><input type="date" name="fecha" value="${d.fecha||today()}"></div>
         <div class="mf"><label>Corrida</label><input name="corrida" value="${_corrida}" placeholder="Ej. 552"></div>
-        <div class="mf"><label>N° Siembra</label><input name="siembra" value="${ev(d,'siembra')}" placeholder="1"></div>
+        <div class="mf"><label>N° Siembra · no va a la hoja</label><input name="siembra" value="${ev(d,'siembra')}" placeholder="1"></div>
       </div>
       <div class="tw"><table class="ft">
         <thead>
@@ -6285,7 +6292,7 @@ function renderDespacho(){
       <div class="meta">
         <div class="mf"><label>Módulo</label><input value="${mLabel(curMod)}" readonly></div>
         <div class="mf"><label>Fecha</label><input type="date" name="fecha" value="${d.fecha||today()}"></div>
-        <div class="mf"><label>Hora</label><input type="time" name="hora" value="${ev(d,'hora',nowT())}"></div>
+        <div class="mf"><label>Hora · no va a la hoja</label><input type="time" name="hora" value="${ev(d,'hora',nowT())}"></div>
         <div class="mf"><label>Corrida</label><input name="corrida" value="${_corrida}" placeholder="Ej. 552"></div>
       </div>
       <div class="tw"><table class="ft">
@@ -6553,8 +6560,10 @@ function clearCSData(){
    Al cambiar la Cantidad Sembrada (población inicial), la supervivencia de los
    días YA registrados de la corrida en curso queda obsoleta (sv = po ÷ CS). Esta
    utilidad recalcula esos días desde el historial local de Población y los reenvía
-   a Google Sheets (upsert Fecha+Módulo+Tanque; el GAS fusiona por columna, así que
-   solo se actualiza la columna de supervivencia/población). Los PDFs se regeneran
+   a Google Sheets (upsert Fecha+Módulo+Tanque; el GAS fusiona por columna y conserva
+   lo que llega vacío). 2026-12-25 (diagnóstico, punto 7; usuario: «Sólo la supervivencia»):
+   de los días ANTERIORES viaja sólo la supervivencia —antes, la fila entera de Población
+   de este equipo, que pisaba lo corregido desde otro—; la ficha de hoy, completa. Los PDFs se regeneran
    a demanda (no se puede editar un PDF ya guardado). NO requiere re-deploy del GAS.
 ══════════════════════════════════════════ */
 let _recalcAffected = {};   // fecha -> snapshot de Población recalculado (para el PDF)
@@ -6655,6 +6664,8 @@ async function recalcSurvivalForCorrida(){
       _recalcStatus[f] = "…"; _recalcRenderPanel(fechas, "");
       try{
         const payload = buildDatosPayload(curMod, ["poblacion"], { dataByFicha:{ poblacion:_recalcAffected[f] }, fecha:f });
+        // Fecha · Corrida · Módulo · Tanque · Supervivencia; sin supervivencia no hay nada que mandar de ese tanque.
+        if(f !== _recalcHoyP) payload.rows = payload.rows.filter(r => r[4] !== "").map(r => r.map((v, c) => c <= 4 ? v : ""));
         if(!payload.rows.length){ _recalcStatus[f] = "sin filas"; _recalcRenderPanel(fechas, ""); continue; }
         /* H1 · el `false` de postPayload NO significa error. «encolado» (el dato se
            entrega y se verifica solo) y «en curso» (ya hay un envío de esta hoja en
@@ -6934,7 +6945,7 @@ function _dxCatTable(t, cat, d){
         <option value="No"${est==="No"?" selected":""}>No</option>
       </select>`;
     const fecCell = hasFec ? `<td><input type="date" name="${base}_fec" value="${escapeHtml(d[base+'_fec'] || d.fecha || today())}"></td>` : "";
-    const obsCell = hasObs ? `<td><input type="text" name="${base}_obs" value="${escapeHtml(obsVal)}" placeholder="Observación" style="width:100%;min-width:180px;text-align:left"></td>` : "";
+    const obsCell = hasObs ? `<td><input type="text" name="${base}_obs" maxlength="${OBS_MAX}" value="${escapeHtml(obsVal)}" placeholder="Observación" style="width:100%;min-width:180px;text-align:left"></td>` : "";
     return `<tr>
       <td style="text-align:left">${elemCell}</td>
       <td>${estSel}</td>
@@ -6961,7 +6972,7 @@ function renderDesinfeccion(){
     const cats  = t.cats.map(cat => _dxCatTable(t, cat, d)).join("");
     const obsGen = t.obsGen
       ? `<div class="ffoot"><div class="ff" style="min-width:260px"><label>Observaciones generales</label>
-          <textarea name="dx_${t.n}_obsgen" placeholder="Notas generales del registro…">${escapeHtml(d["dx_"+t.n+"_obsgen"]||"")}</textarea></div></div>`
+          <textarea name="dx_${t.n}_obsgen" maxlength="500" placeholder="Notas generales del registro…">${escapeHtml(d["dx_"+t.n+"_obsgen"]||"")}</textarea></div></div>`
       : "";
     return `<div class="dx-type" data-tipo="${t.n}" style="display:${shown?"block":"none"}">${cats}${obsGen}</div>`;
   }).join("");
@@ -7014,7 +7025,7 @@ function dxFechaChange(v){
 /* A10 (2026-11-06, usuario: «Sin tocar el Apps Script») · LO QUE YA SE MANDÓ DE CADA DÍA. La hoja se escribe por llave
    (Fecha+Módulo+Tipo+Categoría+Elemento, upsert), y un elemento que vuelve a «—» sin observación propia no viajaba: la hoja
    se quedaba con su «Sí»/«No» de antes. Se anota, por módulo y fecha, lo que viaja CON contenido; si después falta, viaja
-   en blanco y la fila de la hoja queda en «—». Se anota cuando el envío LLEGA o se queda en la cola (que desde A8 no caduca),
+   con «—» (DX_VACIO) y la fila de la hoja queda en «—». Se anota cuando el envío LLEGA o se queda en la cola (que desde A8 no caduca),
    nunca antes: si falla sin quedar en la cola (rechazado, en curso, sin espacio), el siguiente vuelve a llevar el blanco;
    lo que ya viajó en blanco se olvida. Se guardan 60 días. Sin espacio para anotarlo, el envío sigue: sólo se pierde esta
    corrección. */
@@ -7023,6 +7034,13 @@ function dxFechaChange(v){
 const DX_ENV_KEY = PRE + "dx_enviado_v1";
 const DX_ENV_KEY_VIEJA = "dx_enviado_v1";
 const DX_ENV_DIAS = 60;
+/* 2026-12-24 (diagnóstico, punto 1; usuario: «La app envía "—"») · LO BORRADO VIAJA CON «—», NO VACÍO. El Apps Script funde
+   la fila (`upsertMadRows`) y una celda vacía CONSERVA lo que había: la hoja seguía en «Sí» y la app lo daba por corregido.
+   Por lo mismo se anota también QUÉ celdas viajaron llenas («e:» Estado, «o:» Observaciones, «f:» Fecha Elemento, delante de
+   la llave): borrar sólo una de ellas también se corrige. El MCP lee «—» como vacío (`filaDesinfVacia`, core/sheets.js). */
+const DX_VACIO = "—";
+const DX_CELDAS = [["e:", 6], ["o:", 7], ["f:", 8]];
+function _dxLleno(v){ const s = String(v == null ? "" : v); return s !== "" && s !== DX_VACIO; }
 function _dxEnviados(){
   _lsMudarClave(DX_ENV_KEY_VIEJA, DX_ENV_KEY);
   try{ const o = JSON.parse(localStorage.getItem(DX_ENV_KEY) || localStorage.getItem(DX_ENV_KEY_VIEJA) || "{}"); return (o && typeof o === "object" && !Array.isArray(o)) ? o : {}; }
@@ -7037,10 +7055,14 @@ function _dxAnotarEnviado(m, payload){
     const f = String(r[0] || "");
     if(!isValidDate(f)) return;
     const l = Array.isArray(mm[f]) ? mm[f] : (mm[f] = []);
-    const k = _dxClave(r), i = l.indexOf(k);
-    const lleno = String(r[6] == null ? "" : r[6]) !== "" || String(r[7] == null ? "" : r[7]) !== "";
-    if(lleno && i === -1) l.push(k);
-    else if(!lleno && i !== -1) l.splice(i, 1);
+    const k = _dxClave(r);
+    const anota = function(c, lleno){
+      const i = l.indexOf(c);
+      if(lleno && i === -1) l.push(c);
+      else if(!lleno && i !== -1) l.splice(i, 1);
+    };
+    anota(k, _dxLleno(r[6]) || _dxLleno(r[7]));
+    DX_CELDAS.forEach(function(c){ anota(c[0] + k, _dxLleno(r[c[1]])); });
     if(!l.length) delete mm[f];
   });
   const lim = new Date(Date.now() - DX_ENV_DIAS * 864e5).toISOString().slice(0, 10);
@@ -7051,7 +7073,7 @@ function _dxAnotarEnviado(m, payload){
 
 // Construye el payload tidy (1 fila por elemento con estado u observación editada).
 // `dato` (opcional, 2026-10-04): los datos de una ficha concreta —la de un día anterior— en vez de la de hoy.
-// A10: y, en blanco, lo que ya se mandó de esa fecha con contenido y ahora falta (ver _dxAnotarEnviado).
+// A10: y, con «—», lo que ya se mandó de esa fecha con contenido y ahora falta (ver _dxAnotarEnviado y DX_VACIO).
 function buildDesinfeccionPayload(m, dato){
   const e = dato ? null : loadE(m,"desinfeccion"); const d = dato || (e?e.data:{});
   const fecha   = isValidDate(d.fecha||"") ? d.fecha : today();
@@ -7069,7 +7091,7 @@ function buildDesinfeccionPayload(m, dato){
         if(isOtro && !elemName) return;                 // "Otro" sin nombre → omitir
         const estado = sanitizeStr(d[base+"_estado"]||"");
         const defObs = (el && el.obs) ? el.obs : "";
-        const obs    = sanitizeStr(d[base+"_obs"]||"");
+        const obs    = sanitizeStr(d[base+"_obs"]||"", OBS_MAX);
         const obsEdited = obs!=="" && obs!==defObs;      // ignora la obs pre-cargada del Tipo 2
         if(estado==="" && !obsEdited) return;            // fila sin marcar y sin obs propia → omitir
         const fecEl = (hasFec && isValidDate(d[base+"_fec"]||"")) ? d[base+"_fec"] : "";
@@ -7077,18 +7099,22 @@ function buildDesinfeccionPayload(m, dato){
       });
     });
     if(t.obsGen){
-      const og = sanitizeStr(d["dx_"+t.n+"_obsgen"]||"");
+      const og = sanitizeStr(d["dx_"+t.n+"_obsgen"]||"", OBS_MAX);
       if(og) rows.push([fecha, mLabel(m), corrida, t.label, "Observaciones generales", "—", "", og, ""]);
     }
   });
   const ya = (_dxEnviados()[m] || {})[fecha];
   if(Array.isArray(ya) && ya.length){
-    const hay = new Set(rows.map(_dxClave));
+    const hay = new Set(rows.map(_dxClave)), antes = new Set(ya);
+    rows.forEach(function(r){
+      const k = _dxClave(r);
+      DX_CELDAS.forEach(function(c){ if(r[c[1]] === "" && antes.has(c[0] + k)) r[c[1]] = DX_VACIO; });
+    });
     ya.forEach(function(k){
       if(hay.has(k)) return;
       let p = null;
       try{ p = JSON.parse(k); }catch(_){ p = null; }
-      if(Array.isArray(p) && p.length === 3) rows.push([fecha, mLabel(m), corrida, p[0], p[1], p[2], "", "", ""]);
+      if(Array.isArray(p) && p.length === 3) rows.push([fecha, mLabel(m), corrida, p[0], p[1], p[2], DX_VACIO, DX_VACIO, antes.has("f:" + k) ? DX_VACIO : ""]);
     });
   }
   return { sheetName: DESINF_SHEET, headers, rows };
@@ -8658,7 +8684,9 @@ async function _camPost(cuerpo){
       return { status: "error", message: "El GAS desplegado todavía no conoce Camaronera: hay que desplegar la versión nueva (⚙ Config)." };
     return j || { status: "error", message: "Respuesta vacía del servidor." };
   }catch(_){
-    return { status: "error", message: "Sin conexión con Google: no se guardó nada en la hoja. Inténtalo de nuevo con señal." };
+    // 2026-12-25 (diagnóstico, punto 23) · cortado a los 40 s, o con la señal caída a mitad, Google pudo escribirlo: sólo se afirma que no si no había red.
+    if(!ctrl.signal.aborted && navigator.onLine === false) return { status: "error", message: "Sin conexión con Google: no se guardó nada en la hoja. Inténtalo de nuevo con señal." };
+    return { status: "error", message: "Google no contestó a tiempo: no se sabe si se guardó. Pulsa 🔄 Actualizar antes de repetir." };
   }finally{ clearTimeout(t); }
 }
 
@@ -8902,6 +8930,41 @@ async function camLiberar(id){
 }
 
 /* ── La encuesta ── */
+/* 2026-12-25 (diagnóstico, punto 22; usuario: «Mostrarlas para decidir») · un borrador de OTRO día contaba como
+   pendiente para siempre y no salía en ningún sitio. Se listan (leídas ya las reservas: antes no se sabe de quién es el tanque), y
+   el chequeador lo usa para hoy o lo descarta. */
+function _camBorrAtrasados(vivas){
+  const b = _camBorrLeer(), mias = {};
+  (vivas || []).forEach(function(r){ mias[_camK(r)] = r; });
+  return Object.keys(b).filter(function(k){ return b[k] && b[k].fecha !== today(); })
+    .map(function(k){ return { k: k, fecha: String(b[k].fecha || ""), r: mias[k] || null, usable: !!(mias[k] && b[k].e) }; });
+}
+function _camBorrAtrasadosHTML(vivas){
+  const l = _camBorrAtrasados(vivas);
+  if(!l.length || !_camDat.res) return "";
+  return '<div data-cam-atrasados style="border:1.5px solid #fcd34d;background:#fffbeb;border-radius:8px;padding:8px 10px;margin:6px 0;font-size:12px;color:#92400e">'
+    + '<b>Encuestas a medias sin enviar en este dispositivo</b>' + l.map(function(x){
+      const p = x.k.split("|"), k = escapeHtml(x.k);
+      return '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px"><span>' + escapeHtml(p[0] || "") + ' · ' + escapeHtml(camTqLbl(p[2] || "")) + ' (C' + escapeHtml(p[1] || "") + ') · del ' + escapeHtml(_diaCorto(x.fecha) || "—")
+        + (x.usable ? '' : ' · ese tanque no es tuyo ahora') + '</span>'
+        + (x.usable ? '<button class="btn" type="button" data-k="' + k + '" onclick="camBorrUsar(this)">Usarla para hoy</button>' : '')
+        + '<button class="btn" type="button" data-k="' + k + '" onclick="camBorrDescartar(this)">🗑 Descartar</button></div>';
+    }).join("") + '<div style="margin-top:6px">Si empiezas otra encuesta de ese tanque, reemplaza a la de a medias.</div></div>';
+}
+function camBorrUsar(b){
+  const k = b.getAttribute("data-k"), x = _camBorrAtrasados(_camMiasVivas()).filter(function(y){ return y.k === k && y.usable; })[0];
+  if(!x) return;
+  if(_camEncHoy(x.r) && !confirm("Hoy ya guardaste la encuesta de ese tanque. Si usas ésta y la guardas, la reemplaza. ¿Seguir?")) return;
+  // La firma es la de aquel día: la de hoy se firma de nuevo.
+  _camBorrPoner(k, Object.assign({}, _camBorrLeer()[k].e, { firma: "" }));
+  _camUi.tq = k; _camUi.copiar = {}; _camUi.paso = null;
+  renderCamChequeador(); updateDots();
+}
+function camBorrDescartar(b){
+  if(!confirm("¿Descartar esta encuesta a medias? Lo contestado se pierde.")) return;
+  _camBorrPoner(b.getAttribute("data-k"), null);
+  renderCamChequeador(); updateDots();
+}
 function camEscogerEncTq(sel){ _camUi.tq = sel.value; _camUi.copiar = {}; _camUi.paso = null; renderCamChequeador(); }
 /** La encuesta que se enseña para el tanque: su borrador de hoy, si hay; si no, la ya enviada hoy (para corregirla); si no, vacía. */
 function _camEncInicial(r){
@@ -9340,7 +9403,7 @@ function renderCamChequeador(){
   const vivas = _camMiasVivas();
   if(_camUi.tq && !vivas.some(function(r){ return _camK(r) === _camUi.tq; })) _camUi.tq = "";
   if(!_camUi.tq && vivas.length) _camUi.tq = _camK(vivas[0]);
-  let cajaEnc = '<div style="' + _MNT_SUBT + '">Encuesta del día · ' + v(hoy) + '</div>';
+  let cajaEnc = '<div style="' + _MNT_SUBT + '">Encuesta del día · ' + v(hoy) + '</div>' + _camBorrAtrasadosHTML(vivas);
   if(!vivas.length) cajaEnc += '<div style="font-size:12px;color:#64748b">Escoge tanques para poder llenar la encuesta.</div>';
   else {
     const r = vivas.filter(function(x){ return _camK(x) === _camUi.tq; })[0];
@@ -9755,7 +9818,9 @@ async function algInsTraerCorrida(){
   if(e.sucio && !confirm("Se reemplazará lo que hay en pantalla por lo guardado de la corrida " + c + ". ¿Seguir?")) return;
   const cola = _algInsDeCola(c);
   if(cola){ _algInsCargar(cola, "cola"); toast("Corrida " + c + " traída de la cola de este dispositivo.", "info", 3500); return; }
-  e.origen = "buscando"; e.sucio = false; _algInsPintarOrigen();
+  /* 2026-12-24 (diagnóstico, punto 4) · `sucio` no se toca: aquí se ponía a false y, si la corrida no estaba en la hoja, lo
+     tecleado quedaba como guardado y se descartaba después sin preguntar. Si se trae, _algInsCargar estrena estado. */
+  e.origen = "buscando"; _algInsPintarOrigen();
   const hoja = await _madHojaFresca(ALG_INS_SHEET);
   if(!hoja){
     e.origen = "nuevo"; e.sucio = true; _algInsPintarOrigen();
@@ -9777,7 +9842,7 @@ async function algInsTraerHoja(){
   _algInsPintarComparar();
   return hoja;
 }
-/** El tablero de corridas guardadas: las más altas, producto × corrida, calculado y (debajo) el Real. */
+/** El tablero de corridas guardadas: las más altas, producto × corrida, con lo calculado. */
 function _algInsPintarComparar(){
   const box = document.getElementById("ains-comp"), e = _algInsEst; if(!box || !e || !e.hoja) return;
   const res = algInsResumenHoja(e.hoja).slice(0, ALG_INS_COMPARA);
@@ -10401,9 +10466,12 @@ function renderBitacora(){
    equipo («Las de la hoja»): se leen de la hoja, así que necesitan señal; sin ella se ve la última lectura de esta sesión.
    ✏️ abre la corrida en la pestaña 🧪 Insumos con sus dosis guardadas («Las guardadas»), y «☁️ Guardar y sincronizar» la
    REEMPLAZA entera en la hoja, como siempre. Si la corrida tiene un envío en la cola de este equipo, se abre ése: es lo más
-   nuevo. La hoja se relee al abrir la Bitácora si la última lectura tiene más de BIT_AINS_RELEER_MS, o con 🔄. */
+   nuevo. La hoja se relee al abrir la Bitácora si la última lectura tiene más de BIT_AINS_RELEER_MS, o con 🔄.
+   2026-12-24 (diagnóstico, punto 3; usuario: «Leer la hoja al pulsar ✏️») · y SIEMPRE al pulsar ✏️: con la lectura de hace
+   un rato se abría la versión anterior a la última corrección, y al guardar la deshacía. Sin señal no se abre, y se dice. */
 const BIT_AINS_RELEER_MS = 2 * 60 * 1000;
 let _bitAins = { hoja: null, ts: 0, leyendo: false, error: false };
+let _bitAinsAbriendo = false;   // una lectura de ✏️ a la vez: dos toques seguidos no abren dos corridas
 function _bitAinsMontar(fp){
   if(!fp) return;
   let box = document.getElementById("bit-ains");
@@ -10440,14 +10508,25 @@ function _bitAinsHTML(){
   return cab + aviso + '<div class="tw"><table class="ft" style="font-size:12px"><thead><tr><th>Corrida</th><th>Periodo</th><th>Módulos</th><th>Técnico</th><th></th></tr></thead><tbody>' + filas + '</tbody></table></div>' + pie;
 }
 function _bitAinsPintar(){ const b = document.getElementById("bit-ains"); if(b) b.innerHTML = _bitAinsHTML(); }
-function bitAinsEditar(c){
-  const cc = algInsTxt(c, 20); if(!cc) return;
+async function bitAinsEditar(c){
+  const cc = algInsTxt(c, 20); if(!cc || _bitAinsAbriendo) return;
   // Lo que haya sin guardar en la ficha (abierta en esta sesión o en su borrador) se pierde: se pregunta antes.
   const antes = _algInsEst || _algInsBorrLeer();
   if(antes && antes.sucio && !confirm("La ficha 🧪 Insumos tiene cambios sin guardar" + (antes.cargadaDe ? " (corrida " + antes.cargadaDe + ")" : "") + ".\nSe reemplazarán por la corrida " + cc + ". ¿Seguir?")) return;
-  const cola = _algInsDeCola(cc);
-  const m = cola || (_bitAins.hoja ? algInsDesdeHoja(_bitAins.hoja, cc) : null);
-  if(!m){ toast("La corrida " + cc + " ya no está en lo leído de la hoja. Pulsa 🔄 Actualizar.", "warn", 5000); return; }
+  let cola = _algInsDeCola(cc);
+  if(!cola){
+    toast("Leyendo la corrida " + cc + " de la hoja…", "info", 3000);
+    _bitAinsAbriendo = true;
+    let hoja = null;
+    try{ hoja = await _madHojaFresca(ALG_INS_SHEET); }catch(_){ hoja = null; }
+    finally{ _bitAinsAbriendo = false; }
+    if(hoja){ _bitAins.hoja = hoja; _bitAins.ts = Date.now(); _bitAins.error = false; _bitAinsPintar(); }
+    if(!isLabMod(curMod) || curTab !== "bitacora") return;   // mientras se leía, se fue a otra pestaña: no se le saca de ella
+    if(!hoja){ toast("No se pudo leer la hoja (sin señal o sin GAS): la corrida " + cc + " no se abre, porque lo que se ve puede no ser lo último guardado. Vuelve a intentarlo con conexión.", "warn", 7000); return; }
+    cola = _algInsDeCola(cc);   // pudo entrar en la cola mientras se leía
+  }
+  const m = cola || algInsDesdeHoja(_bitAins.hoja, cc);
+  if(!m){ toast("La corrida " + cc + " ya no está en la hoja.", "warn", 5000); return; }
   selTab("insalgas");   // monta la ficha si aún no lo estaba
   if(!_algInsEst) _algInsEst = _algInsEstNuevo();
   if(_bitAins.hoja) _algInsEst.hoja = _bitAins.hoja;   // para el cuadro de corridas guardadas de la ficha
@@ -10581,10 +10660,8 @@ function downloadBitacoraPDF(fecha){
 /* ── Reenviar a Google Sheets los registros de la Bitácora de un día ──
    La Bitácora guarda los registros ya sincronizados (TTL 72 h). Este botón
    reconstruye el payload Lab_Algas SÓLO con los registros cuya data.fecha
-   coincide con la fecha pedida y los reenvía. Con la clave de upsert ampliada
-   (Fecha+Corrida+Módulo+Área+Sistema+Lote+Día), cada registro distinto crea o
-   actualiza su propia fila — útil para recuperar registros que se hubieran
-   fusionado con la clave anterior. No altera la Bitácora local. */
+   coincide con la fecha pedida y los reenvía. La llave de la hoja es «Sesión» (el id
+   del registro): cada uno crea o actualiza su propia fila. No altera la Bitácora local. */
 async function resyncBitacoraDay(fecha){
   if(!isLabMod(curMod)){ toast("Solo disponible en Lab. Algas","warn"); return; }
   const list = loadAlgLog().filter(h => h && h.data && (h.data.fecha||"") === fecha);
@@ -11154,12 +11231,6 @@ function applyMadFilters(ficha, list){
     const d = r.data || {};
     if(f.fecha && d.fecha !== f.fecha) return false;
     if(f.sala  && d.sala  !== f.sala)  return false;
-    if(f.lote  && String(d.lote||"").toLowerCase().indexOf(String(f.lote).toLowerCase()) === -1) return false;
-    if(f.search){
-      const s = String(f.search).toLowerCase();
-      const hay = Object.values(d).some(v => String(v==null?"":v).toLowerCase().indexOf(s) !== -1);
-      if(!hay) return false;
-    }
     return true;
   }).sort((a,b) => (b.ts||0) - (a.ts||0));
 }
@@ -11827,9 +11898,26 @@ function madWspSalasDeHoja(filas, fecha){
   });
 }
 
+/** 🌡️ La hoja de Zonas → las filas que lee _madWspAreas (2026-12-25, diagnóstico, punto 57; usuario: «Sí, que salgan igual»). Sólo las
+ *  áreas sin tanque; una fila con el nombre de antes (MAD_ZONAS_ANTES) vale si ese día no hay otra con el de hoy. */
+function madWspZonasDeHoja(filas, fecha){
+  const por={};
+  const v=function(x){ const t=_madWspT(x); if(t==="") return ""; const n=Number(t.replace(",", ".")); return isFinite(n) ? n : ""; };
+  (filas||[]).forEach(function(r){
+    if(!r || _madWspDia(r.Fecha)!==fecha || _madWspT(r.Tanque)!=="") return;
+    const z=_madWspT(r.Zona), vieja=Object.prototype.hasOwnProperty.call(MAD_ZONAS_ANTES, z), hoy=vieja ? MAD_ZONAS_ANTES[z] : z;
+    if(!z || (vieja && por[hoy])) return;
+    const d={ zona:hoy, tanque:"" };
+    _SALA_TEMP_KEYS.forEach(function(k){ d[k]=v(r["Temperatura "+String(+k.slice(5))+":00"]); });
+    _SALA_OX_KEYS.forEach(function(k){ d[k]=v(r["Oxígeno "+k.slice(3)+":00"]); });
+    por[hoy]=d;
+  });
+  return Object.keys(por).map(function(z){ return por[z]; });
+}
+
 /** 🛢️ TANQUES · los bloques que elige el usuario: { sal, saldo, mort, cop, des, obs }. `libro` = el libro al cierre del día
  *  (madLibroAlDia), para los vivos, los lotes de cada tanque y sus días; `filas` = las de la hoja de Tanques (todas las salas).
- *  `extra` (idea 4, 10-12 noche: la caja es el «mensaje del día completo»): { salas: filas de la hoja de Salas, desoves: las de
+ *  `extra` (idea 4, 10-12 noche: la caja es el «mensaje del día completo»): { salas: filas de la hoja de Salas, zonas: las de Zonas, desoves: las de
  *  Desoves }. La pesca lleva el % sobre las hembras VIVAS del día y, con la mortalidad, «(ayer N ↑)» (ideas 1 y 2). */
 const MAD_WSP_TQ_BLOQUES = [["sal","Temperaturas de Salas"], ["saldo","Saldo vivo y días de producción"], ["mort","Mortalidad y descartes"],
   ["cop","Cópulas (pesca)"], ["des","Desoves"], ["obs","Observaciones sanitarias y operativas"]];
@@ -11849,7 +11937,7 @@ function madWspTanques(libro, filas, fecha, hora, bloques, extra){
   const delDia=(filas||[]).filter(function(f){ return f && _madWspDia(f.Fecha)===fecha; });
   const deAyer=(filas||[]).filter(function(f){ return f && _madWspDia(f.Fecha)===ayer; });
   if(B.sal){
-    const t=madSalasTextoWsp(madWspSalasDeHoja(X.salas, fecha), fecha).texto;
+    const t=madSalasTextoWsp(madWspSalasDeHoja(X.salas, fecha), fecha, madWspZonasDeHoja(X.zonas, fecha)).texto;
     out.push(t || "Temperaturas de módulos: sin registros guardados");
   }
   if(B.saldo){
@@ -12035,11 +12123,11 @@ async function madTqCopiarWsp(){
      sólo si están marcadas, y si no se pueden leer no se copia nada (no se da un mensaje a medias). */
   const extra={};
   const hojas=[[MAD_LIBRO_SHEETS.tanques, "Tanques"]];
-  for(const [b, hoja, nombre] of [["sal", MAD_SHEET.salas, "Salas"], ["des", MAD_DESOVE_SHEET, "Desoves"]]){
+  for(const [b, hoja, nombre, k] of [["sal", MAD_SHEET.salas, "Salas", "salas"], ["sal", MAD_SHEET.zonas, "Zonas", "zonas"], ["des", MAD_DESOVE_SHEET, "Desoves", "desoves"]]){
     if(!sel[b]) continue;
     const f=await _madHojaFresca(hoja);
     if(!f){ toast("No se pudo leer la hoja «"+hoja+"» (¿sin conexión?): el mensaje no se copió. Inténtalo de nuevo.","err",7000); return null; }
-    extra[b==="sal" ? "salas" : "desoves"]=f;
+    extra[k]=f;
     hojas.push([hoja, nombre]);
   }
   const texto=madWspTanques(libro, _reproReadRows(MAD_LIBRO_SHEETS.tanques), fecha, new Date().getHours(), sel, extra);
@@ -17027,7 +17115,7 @@ function renderMadMovimientos(){
     +     '<button class="btn" type="button" id="mv-saldo-btn" onclick="madMovVerSaldo()" style="font-size:11px">🔄 Ver saldo de los orígenes</button>'
     +     '<span id="mv-saldo-nota" style="font-size:11px"></span>'
     +   '</div>'
-    +   '<label style="'+_MAD_ING_LBL+';margin-top:12px">Observaciones<textarea id="mv-obs" rows="2" style="'+_MAD_ING_INP+';width:100%;box-sizing:border-box;resize:vertical"></textarea></label>'
+    +   '<label style="'+_MAD_ING_LBL+';margin-top:12px">Observaciones<textarea id="mv-obs" rows="2" maxlength="300" style="'+_MAD_ING_INP+';width:100%;box-sizing:border-box;resize:vertical"></textarea></label>'
     +   '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">'
     +     '<button class="btn" type="button" onclick="madMovRevisar()" title="'+MAD_REVISAR_TITLE+'">🔍 Revisar</button>'
     +     '<button class="btn" type="button" onclick="madMovGuardarLocal()" title="Guarda en este dispositivo, sin enviarlo a Google Sheets">💾 Guardar local</button>'
@@ -17460,7 +17548,7 @@ function _madDesCardHTML(d, bloq, fecha){
     +   fechaN("md-fn5","Fecha N5","fechaN5",defN5,"Sale la del día siguiente al N2; si la cambias, se queda la tuya")
     + '</div>'
     + _madDesDespachoHTML(x.despacho)
-    + '<label style="'+_MAD_ING_LBL+'">Observaciones<input class="md-obs"'+val("observaciones")+' style="'+_MAD_ING_INP+';width:100%;box-sizing:border-box"></label>'
+    + '<label style="'+_MAD_ING_LBL+'">Observaciones<input class="md-obs" maxlength="300"'+val("observaciones")+' style="'+_MAD_ING_INP+';width:100%;box-sizing:border-box"></label>'
     + '</div>';
 }
 // Despacho: desplegable de selección múltiple. ⚠ Va en un <div> y no en un <label>: dentro de un label,
@@ -18529,7 +18617,7 @@ function _madFinCardHTML(fecha){
     + '</div>'
     + '<div class="mf-pnota" style="font-size:11px;color:#64748b;margin:-4px 0 8px"></div>'
     + '<div class="mf-nota" style="font-size:11px;color:#64748b;margin-bottom:8px"></div>'
-    + '<label style="'+_MAD_ING_LBL+'">Observaciones<input class="mf-obs" style="'+_MAD_ING_INP+';width:100%;box-sizing:border-box"></label>'
+    + '<label style="'+_MAD_ING_LBL+'">Observaciones<input class="mf-obs" maxlength="300" style="'+_MAD_ING_INP+';width:100%;box-sizing:border-box"></label>'
     + '</div>';
 }
 // Un cierre TOTAL y uno PARCIAL no significan lo mismo, y la diferencia no es evidente al
@@ -19025,7 +19113,7 @@ function _madTratPrevHTML(){
     + '</div>'
     + '<div style="'+_MAD_ING_LBL+'">Productos</div>' + _madTratChecks("mt-prod", MAD_TRAT_PREVENTIVOS)
     + '<div style="'+_MAD_ING_LBL+'">RAS</div>' + _madTratChecks("mt-ras", MAD_TRAT_RAS)
-    + '<label style="'+_MAD_ING_LBL+'">Dosis y observaciones<input class="mt-dosis" style="'+_MAD_ING_INP+';width:100%;box-sizing:border-box"></label>'
+    + '<label style="'+_MAD_ING_LBL+'">Dosis y observaciones<input class="mt-dosis" maxlength="300" style="'+_MAD_ING_INP+';width:100%;box-sizing:border-box"></label>'
     + '</div>';
 }
 function _madTratDesHTML(){
@@ -19036,7 +19124,7 @@ function _madTratDesHTML(){
     +   '<button class="btn" type="button" onclick="madTratDelCard(this)" style="font-size:11px">✕ Quitar</button>'
     + '</div>'
     + '<div style="'+_MAD_ING_LBL+'">Productos</div>' + _madTratChecks("mt-prod", MAD_TRAT_DESINFECTANTES)
-    + '<label style="'+_MAD_ING_LBL+'">Dosis y observaciones<input class="mt-dosis" style="'+_MAD_ING_INP+';width:100%;box-sizing:border-box"></label>'
+    + '<label style="'+_MAD_ING_LBL+'">Dosis y observaciones<input class="mt-dosis" maxlength="300" style="'+_MAD_ING_INP+';width:100%;box-sizing:border-box"></label>'
     + '</div>';
 }
 function _madTratMarca(card, sel, lista){ card.querySelectorAll(sel).forEach(function(c){ c.checked = lista.indexOf(c.value)!==-1; }); }
@@ -20071,7 +20159,7 @@ function _madMortCardHTML(){
     + _madMortTipoHTML("Desove") + _madMortTipoHTML("Recuperación")
     + '<div style="font-size:12px;font-weight:700;margin:8px 0 6px;color:#334155">🔬 Revisión de nauplios <span class="mm-naup-ayuda" style="font-weight:400;color:#64748b">· lo que elijas en Entrada se copia a las demás; cambiar otra revisión sólo cambia ésa. Vacía la que no se haya hecho.</span></div>'
     + _madNaupTablaHTML()
-    + '<label style="'+_MAD_ING_LBL+';margin-top:8px">Observaciones<input class="mm-obs" style="'+_MAD_ING_INP+';width:100%;box-sizing:border-box"></label>'
+    + '<label style="'+_MAD_ING_LBL+';margin-top:8px">Observaciones<input class="mm-obs" maxlength="300" style="'+_MAD_ING_INP+';width:100%;box-sizing:border-box"></label>'
     + '</div>';
 }
 function madMortPctVivo(el){
@@ -23304,7 +23392,7 @@ async function _madReproRegistrarElegidas(seq){
 }
 
 // ── Render Salas — GRILLA tipo Parámetros ─────────────
-// Las 7 salas son filas fijas. Columnas: Estado, RAS, 12 Temperaturas
+// Las salas (MAD_SALA_OPTS) son filas fijas. Columnas: Estado, RAS, 12 Temperaturas
 // (cada 2h), 12 Oxígenos (cada 2h desde el 2026-12-21; antes 4, cada 6h). Un indicador ⏳/✅ por sala.
 // Sin historial visual — la grilla ES la vista del día.
 const _SALA_TEMP_KEYS = ["temp_02","temp_04","temp_06","temp_08","temp_10","temp_12","temp_14","temp_16","temp_18","temp_20","temp_22","temp_00"];
@@ -23315,6 +23403,17 @@ const _SALA_TEMP_KEYS = ["temp_02","temp_04","temp_06","temp_08","temp_10","temp
    La columna de cada una: «Oxígeno HH:00», como las de antes (en buildMadPayload van escritas, como todas sus cabeceras). */
 const _SALA_OX_KEYS   = ["ox_02","ox_04","ox_06","ox_08","ox_10","ox_12","ox_14","ox_16","ox_18","ox_20","ox_22","ox_00"];
 const _SALA_OX_ANTES  = ["ox_06","ox_12","ox_18","ox_00"];
+/* 2026-12-25 (diagnóstico, punto 60; usuario: «Avisar y no guardarla») · un O₂ fuera de [_SALA_OX_MIN, _SALA_OX_MAX] se RECORTABA a 20
+   sin decirlo: «55» por «5.5» llegó a la hoja como 20 (15 lecturas). Ahora, como la temperatura: en rojo, no se guarda y se dice. */
+const _SALA_OX_MIN = 0, _SALA_OX_MAX = 20;
+/** Lee una celda de O₂ de Salas o Zonas: su número, "" si está vacía o fuera de rango (anotada en `fuera` y en rojo). */
+function _madLeeOx(el, k, sitio, fuera){
+  const v = el ? el.value : "", n = parseFloat(v);
+  const mal = v !== "" && (!isFinite(n) || n < _SALA_OX_MIN || n > _SALA_OX_MAX);
+  if(el && el.classList) el.classList.toggle("inp-bad", mal);
+  if(mal) fuera.push({ sala: sitio, hora: "Oxígeno " + parseInt(k.slice(3), 10) + ":00", valor: v, ox: true });
+  return v === "" || mal ? "" : n;
+}
 const _SALA_OX_NUEVAS = _SALA_OX_KEYS.filter(function(k){ return _SALA_OX_ANTES.indexOf(k) === -1; });
 /* 2026-12-10 (usuario) · LA TEMPERATURA AMBIENTE, cada 2 horas: «a lado de cada hora … otra columna denominada: Amb.», la de la
    sala y a su lado la del ambiente. Una por cada hora de temperatura, en el MISMO orden; mismo rango (0–40 °C) y misma regla:
@@ -23658,7 +23757,14 @@ async function madSalasCopiarWsp(){
   const filas = _collectSalasGrid(fecha);
   const zonas = _collectZonasGrid(fecha);
   const m = madSalasTextoWsp(filas, fecha, zonas);
-  if(!m.texto){ toast("No hay temperaturas de sala ni lecturas de las áreas extras en la grilla para copiar.", "warn", 4000); return m; }
+  /* 2026-12-25 (diagnóstico, punto 8; usuario: «Copiar y avisar cuál falta») · una lectura fuera de rango no entra en el
+     mensaje (va la de la hora anterior) y no se decía. De las zonas, sólo las que salen en el mensaje. */
+  const fuera = (filas.fueraDeRango || []).concat((zonas.fueraDeRango || []).filter(function(x){
+    return _MAD_WSP_AREAS.some(function(par){ return par[0] === x.sala; });
+  }));
+  const ojoFuera = fuera.length ? " · ⚠ Fuera de rango, NO va en el mensaje: " + fuera.slice(0, 3).map(function(x){
+    return x.sala + ", " + x.hora.charAt(0).toLowerCase() + x.hora.slice(1) + " (" + x.valor + ")"; }).join("; ") + (fuera.length > 3 ? " y " + (fuera.length - 3) + " más" : "") : "";
+  if(!m.texto){ toast("No hay temperaturas de sala ni lecturas de las áreas extras en la grilla para copiar." + ojoFuera, "warn", ojoFuera ? 8000 : 4000); return m; }
   const usadas = filas.filter(function(d){ return m.salas.indexOf(d.sala) !== -1; });
   const p = _madWspPendientes(usadas, fecha);
   const pz = _madWspPendientesZonas(zonas.filter(function(z){
@@ -23669,13 +23775,13 @@ async function madSalasCopiarWsp(){
   const ok = await _madCopiarTexto(m.texto);
   if(!ok){ window.prompt("Copia el mensaje:", m.texto); return m; }
   const ojo = (p.sinGuardar.length ? " · ⚠ Ojo: " + p.sinGuardar.join(", ") + " sin guardar" : "")
-            + (p.sinSync.length ? " · ⚠ " + p.sinSync.join(", ") + " sin sincronizar" : "");
-  toast("📋 Copiado para WhatsApp: " + m.salas.length + " sala(s)" + (m.areas.length ? " y " + m.areas.length + " área(s) extra" : "") + ojo, ojo ? "warn" : "ok", ojo ? 7000 : 3000);
+            + (p.sinSync.length ? " · ⚠ " + p.sinSync.join(", ") + " sin sincronizar" : "") + ojoFuera;
+  toast("📋 Copiado para WhatsApp: " + m.salas.length + " sala(s)" + (m.areas.length ? " y " + m.areas.length + " área(s) extra" : "") + ojo, ojo ? "warn" : "ok", ojoFuera ? 10000 : ojo ? 7000 : 3000);
   m.pendientes = p;
   return m;
 }
 
-// ── Recolecta las 7 filas de la grilla de Salas ────────
+// ── Recolecta las filas de la grilla de Salas ────────
 function _collectSalasGrid(fechaOverride){
   const fp = document.getElementById("fp-salas");
   if(!fp) return [];
@@ -23709,7 +23815,7 @@ function _collectSalasGrid(fechaOverride){
       if(fuera){ fueraDeRango.push({ sala: sala, hora: (k.indexOf("amb_") === 0 ? "Temperatura ambiente " : k.indexOf("ent_") === 0 ? "Temperatura de entrada " : "Temperatura ") + parseInt(k.replace(/^(temp|amb|ent)_/,""),10) + ":00", valor: v }); data[k] = ""; return; }
       data[k] = n; hasAny = true;
     });
-    _SALA_OX_KEYS.forEach(k =>   { const v = g(k); if(v !== ""){ data[k] = sanitizeNum(v,0,20); hasAny = true; } else { data[k] = ""; } });
+    _SALA_OX_KEYS.forEach(k => { data[k] = _madLeeOx(fp.querySelector('[name="sg_' + si + '_' + k + '"]'), k, sala, fueraDeRango); if(data[k] !== "") hasAny = true; });
     if(hasAny) result.push(data);
   });
   /* Los rechazos viajan PEGADOS al array y no en un global: así quien no los mira (el
@@ -23771,8 +23877,9 @@ function saveMadSalasGrid(opts){
   const _fuera = (rows.fueraDeRango || []).concat(zRows.fueraDeRango || []);
   if(_fuera.length){
     const _it = _fuera[0];
-    const _msg = _it.sala + " · " + _it.hora + ": " + _it.valor + " °C está fuera de rango (permitido "
-      + _SALA_TEMP_MIN + " a " + _SALA_TEMP_MAX + " °C)."
+    const _u = _it.ox ? " mg/L" : " °C";
+    const _msg = _it.sala + " · " + _it.hora + ": " + _it.valor + _u + " está fuera de rango (permitido "
+      + (_it.ox ? _SALA_OX_MIN + " a " + _SALA_OX_MAX : _SALA_TEMP_MIN + " a " + _SALA_TEMP_MAX) + _u + ")."
       + (_fuera.length > 1 ? " Y " + (_fuera.length - 1) + " celda(s) más." : "");
     if(!silent){ toast(_msg + " Corrige el dato antes de guardar.", "err", 6500); return -1; }
     toast(_msg + " Esa celda NO se guardó; el resto sí.", "warn", 6500);
@@ -23995,9 +24102,8 @@ function _collectZonasGrid(fechaOverride){
       data[k] = n; hasAny = true;
     });
     _SALA_OX_KEYS.forEach(k => {
-      const el = fp.querySelector('[name="zg_' + zi + '_' + k + '"]');
-      const v = el ? el.value : "";
-      if(v !== ""){ data[k] = sanitizeNum(v,0,20); hasAny = true; } else { data[k] = ""; }
+      data[k] = _madLeeOx(fp.querySelector('[name="zg_' + zi + '_' + k + '"]'), k, nombre, fueraDeRango);
+      if(data[k] !== "") hasAny = true;
     });
     if(hasAny) result.push(data);
   });
@@ -24685,7 +24791,7 @@ function _madTqAplicarBloqueo(fiable){
     }
     fila.classList.add("tq-sin-animales");
     fila.style.background = "#fee2e2";
-    fila.title = "🔒 Sin animales según la referencia de vivos: no admite partes. Tras un ingreso o una transferencia, 🔄 Ver vivos lo habilita.";
+    fila.title = "🔒 Sin animales según la referencia de vivos: no admite cifras; una observación sí, a mano y sólo en este tanque. Tras un ingreso o una transferencia, 🔄 Ver vivos lo habilita.";
     ins.forEach(function(i){ i.disabled = true; });
     bloqueados++;
   });
@@ -24923,16 +25029,23 @@ function madGridPaste(ev, ficha){
     const hace = Math.min(MAREA_GRID_MAX_ROWS, r0 + matrix.length), hay = _mareaShownRows();
     if(hace > hay && saveMareaDraftObj({ rows:_mareaGridEnSuSitio() })){ _mareaExtra += hace - hay; renderMarea(); }
   }
-  const filaExiste = (r) => !!fp.querySelector(`[data-r="${r}"]`);
-  const maxC = Array.from(fp.querySelectorAll('[data-c]')).reduce((m, x) => Math.max(m, parseInt(x.getAttribute('data-c'),10) || 0), 0);
+  /* 2026-12-25 (diagnóstico, puntos 5 y 6; usuario: «Pegar lo que cabe y avisar») · #fp-zonas vive DENTRO de #fp-salas con sus
+     propias filas y columnas (data-c desde 100): contaban como de Salas, y lo que se salía de la Sala 5 o por la derecha se
+     perdía sin aviso. Y en una lista desplegable, lo que no es una de sus opciones no se pega: ahora se dice cuál. */
+  const celdas = Array.from(fp.querySelectorAll('[data-r][data-c]')).filter(x => ficha !== 'salas' || !x.closest('#fp-zonas'));
+  const celda = new Map(celdas.map(x => [x.getAttribute('data-r') + '|' + x.getAttribute('data-c'), x]));
+  const filas = new Set(celdas.map(x => x.getAttribute('data-r')));
+  const filaExiste = (r) => filas.has(String(r));
+  const maxC = celdas.reduce((m, x) => Math.max(m, parseInt(x.getAttribute('data-c'),10) || 0), 0);
   let filasFuera = 0, colsFuera = 0;
   const conv = _stdConvencion([].concat.apply([], matrix));   // la pista de UN número vale para todo el bloque
   let malos = 0, bloqueadas = 0, noPegables = 0;   // T5.5
+  const sinOpcion = [];
   matrix.forEach((cells, dr) => {
     if(!filaExiste(r0+dr)){ filasFuera++; return; }
     if(c0 + cells.length - 1 > maxC) colsFuera = Math.max(colsFuera, c0 + cells.length - 1 - maxC);
     cells.forEach((raw, dc) => {
-      const el = fp.querySelector(`[data-r="${r0+dr}"][data-c="${c0+dc}"]`);
+      const el = celda.get((r0+dr) + '|' + (c0+dc));
       if(!el) return;
       const val = String(raw).trim();
       /* T5.5 (revisión del 15-11; pauta del 24-11) · una celda BLOQUEADA (tanque sin animales) no se escribe, y una multiselección
@@ -24942,6 +25055,7 @@ function madGridPaste(ev, ficha){
       if(el.tagName === 'SELECT'){
         const opt = Array.from(el.options).find(o => o.value.toLowerCase()===val.toLowerCase() || o.text.toLowerCase()===val.toLowerCase());
         if(opt) el.value = opt.value;
+        else if(val !== "") sinOpcion.push(val);
       } else if(_madEsCeldaNum(el)){
         const v = _stdNumPegado(val, conv);
         if(v === null) malos++; else el.value = v;   // lo que no es un número deja la celda como estaba
@@ -24953,12 +25067,17 @@ function madGridPaste(ev, ficha){
   if(malos) toast("📋 " + malos + " celda(s) no eran números y no se pegaron", "warn", 5500);
   if(bloqueadas) toast("📋 " + bloqueadas + " celda(s) caían en tanques bloqueados (sin animales) y no se pegaron", "warn", 5500);
   if(noPegables) toast("📋 " + noPegables + " celda(s) caían en las Obs. (se eligen con sus casillas) y no se pegaron", "warn", 5500);
+  if(sinOpcion.length){
+    const cuales = Array.from(new Set(sinOpcion));
+    toast("📋 " + sinOpcion.length + " celda(s) no están en su lista desplegable y no se pegaron: "
+      + cuales.slice(0, 4).map(v => "«" + v.slice(0, 30) + "»").join(", ") + (cuales.length > 4 ? "…" : "") + ". Elígelas en la lista.", "warn", 7000);
+  }
   if(filasFuera || colsFuera) toast("📋 Lo pegado no cabía en la grilla: "
     + [filasFuera ? filasFuera + " fila(s)" : "", colsFuera ? colsFuera + " columna(s) de la derecha" : ""].filter(Boolean).join(" y ")
     + " NO se pegaron." + (filasFuera ? (ficha === 'marea' ? " Mareas admite como mucho " + MAREA_GRID_MAX_ROWS + " filas." : " Agrega filas (➕) si la grilla lo permite y pega el resto.") : ""), "warn", 9000);
   // El pegado escribe value directamente (sin disparar input); emite un 'input' en
   // la celda destino para marcar "cambios sin guardar" (Biomol: _bioDirty; demás
-  // grillas: su propio oninput, p.ej. madDraftTouch). (Si Mareas creció, la celda de origen ya no está en pantalla, pero su oninput
+  // grillas: su propio oninput). (Si Mareas creció, la celda de origen ya no está en pantalla, pero su oninput
   // —mareaDirty, que guarda la grilla NUEVA— salta igual.)
   try{ ev.target.dispatchEvent(new Event('input', {bubbles:true})); }catch(_){}
   /* Biomol · un pegado puede volver POSITIVAS filas enteras sin tocar la celda del
@@ -24977,7 +25096,7 @@ function madGridPaste(ev, ficha){
 }
 
 // ── Navegación tipo Excel entre celdas de las grillas de Maduración ──
-// Listener delegado (una sola vez) para Salas/Tanques/Lotes. Las celdas se
+// Listener delegado (una sola vez) para Salas y Tanques. Las celdas se
 // identifican por data-r (fila) y data-c (columna). Flechas ↑↓←→ y Enter mueven
 // el foco entre celdas; en inputs de texto, ←/→ solo saltan de columna cuando el
 // cursor está en el borde del texto (resto del tiempo mueven el cursor normal).
@@ -25557,6 +25676,8 @@ function downloadMadPDF(ficha){
     toast("Sin registros para imprimir en "+FICHA_LABELS[ficha],"warn",2500);
     return;
   }
+  // 2026-12-25 (diagnóstico, punto 25) · Salas por fecha (la más nueva arriba, como sus zonas) y sala; salía por el orden de guardado.
+  if(ficha === 'salas') list.sort((a,b) => { const x = a.data || {}, y = b.data || {}; return String(y.fecha||'').localeCompare(String(x.fecha||'')) || (MAD_SALA_OPTS.indexOf(x.sala) - MAD_SALA_OPTS.indexOf(y.sala)); });
   if(ficha === 'tanques')      list.sort((a,b) => ((parseInt((a.data||{}).tanque,10)||0) - (parseInt((b.data||{}).tanque,10)||0)) || ((parseInt((a.data||{}).parte,10)||0) - (parseInt((b.data||{}).parte,10)||0)));
 
   const ts    = new Date();
@@ -25572,7 +25693,7 @@ function downloadMadPDF(ficha){
        función y el PDF salió con las columnas corridas. Si tocas esta lista, baja a rowsHtml. */
     headers = ['#','Fecha','Sala','Estado','Estado por lote','RAS','Ton',
       'T 02:00','T 04:00','T 06:00','T 08:00','T 10:00','T 12:00','T 14:00','T 16:00','T 18:00','T 20:00','T 22:00','T 00:00',
-      'O₂ 06:00','O₂ 12:00','O₂ 18:00','O₂ 00:00'].concat(_SALA_OX_NUEVAS.map(function(k){ return 'O₂ ' + k.slice(3) + ':00'; }), _SALA_AMB_KEYS.map(function(k){ const h = k.replace("amb_",""); return 'Amb ' + h + ':00'; }), _SALA_ENT_KEYS.map(function(k){ return 'Ent ' + k.replace("ent_","") + ':00'; }), ['Estado sync']);
+      ].concat(_SALA_OX_KEYS.map(function(k){ return 'O₂ ' + k.slice(3) + ':00'; }), _SALA_AMB_KEYS.map(function(k){ const h = k.replace("amb_",""); return 'Amb ' + h + ':00'; }), _SALA_ENT_KEYS.map(function(k){ return 'Ent ' + k.replace("ent_","") + ':00'; }), ['Estado sync']);
     rowsHtml = list.map((r, idx) => {
       const d = r.data || {};
       const st = r.synced ? '<b style="color:#166534">✔ Sinc.</b>' : '<b style="color:#92400e">⏳ Pend.</b>';
@@ -25596,11 +25717,7 @@ function downloadMadPDF(ficha){
         <td>${pdfVal(d.temp_20)}</td>
         <td>${pdfVal(d.temp_22)}</td>
         <td>${pdfVal(d.temp_00)}</td>
-        <td>${pdfVal(d.ox_06)}</td>
-        <td>${pdfVal(d.ox_12)}</td>
-        <td>${pdfVal(d.ox_18)}</td>
-        <td>${pdfVal(d.ox_00)}</td>
-        ${_SALA_OX_NUEVAS.concat(_SALA_AMB_KEYS, _SALA_ENT_KEYS).map(function(k){ return '<td>' + pdfVal(d[k]) + '</td>'; }).join('')}
+        ${_SALA_OX_KEYS.concat(_SALA_AMB_KEYS, _SALA_ENT_KEYS).map(function(k){ return '<td>' + pdfVal(d[k]) + '</td>'; }).join('')}
         <td>${st}</td>
       </tr>`;
     }).join('');
@@ -25645,8 +25762,6 @@ function downloadMadPDF(ficha){
   const fParts = [];
   if(fl.fecha)  fParts.push("Fecha: "+fl.fecha);
   if(fl.sala)   fParts.push("Sala: "+fl.sala);
-  if(fl.lote)   fParts.push("Lote: "+fl.lote);
-  if(fl.search) fParts.push("Búsqueda: "+fl.search);
   const filterStr = fParts.length ? fParts.join(' · ') : 'Todos los registros';
 
   const code3 = ficha === 'salas' ? 'SAL' : 'TAN';
@@ -26923,14 +27038,14 @@ function _bioHistBlock(curFecha, preList, curSid){
     .filter(Boolean).sort((a,b)=> b.localeCompare(a));
   const nAnalisis = Object.keys(porSid).length;
   const head = `<div class="alg-hist-h" style="border-bottom-color:#fbcfe8">
-      <div class="alg-hist-h-l" style="color:#9d174d">🧬 Historial de análisis (48 h)
+      <div class="alg-hist-h-l" style="color:#9d174d">🧬 Historial de análisis (lo enviado, 48 h)
         <span class="alg-hist-cnt" style="background:#db2777">${nAnalisis} análisis · ${fechas.length} día(s)</span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         ${fechas.length ? `<button class="btn bd" type="button" onclick="clearAllBio()" style="font-size:10.5px;padding:5px 10px">🗑 Borrar todo</button>` : ""}
       </div></div>`;
   if(!fechas.length){
     return `<div class="alg-hist" style="background:#fdf2f8;border-color:#fbcfe8">${head}
-      <div class="alg-hist-empty" style="border-color:#fbcfe8;color:#9d174d">Aún no hay muestras guardadas. Guarda la grilla para verlas aquí (se conservan 48 h).</div></div>`;
+      <div class="alg-hist-empty" style="border-color:#fbcfe8;color:#9d174d">Aún no hay muestras guardadas. Guarda la grilla para verlas aquí (sin enviar se conservan hasta enviarlas; enviadas, 48 h).</div></div>`;
   }
   const items = fechas.map(f=>{
     const delDia = bioSesDelDia(f, ses).filter(x => porSid[x.sid]);
@@ -26958,7 +27073,7 @@ function _bioHistBlock(curFecha, preList, curSid){
   }).join("");
   return `<div class="alg-hist" style="background:#fdf2f8;border-color:#fbcfe8">${head}
     <div class="alg-hist-list">${items}</div>
-    <div style="margin-top:8px;font-size:10.5px;color:#9d174d;line-height:1.6">ℹ️ Cada análisis se conserva localmente <b>48 h</b>. <b>👁</b> lo carga en la grilla; <b>🗑</b> borra solo lo local (no afecta a Google Sheets). Sincronizar un análisis <b>no toca</b> las filas de los demás.</div></div>`;
+    <div style="margin-top:8px;font-size:10.5px;color:#9d174d;line-height:1.6">ℹ️ Lo que aún no se ha enviado se conserva hasta enviarlo; lo enviado, <b>48 h</b> más. <b>👁</b> lo carga en la grilla; <b>🗑</b> borra solo lo local (no afecta a Google Sheets). Sincronizar un análisis <b>no toca</b> las filas de los demás.</div></div>`;
 }
 function bioVerSes(sid){
   const ses = bioSes(sid);
@@ -26995,7 +27110,7 @@ function clearAllBio(){
   const list = _bioRaw();
   if(list.length === 0){ toast("El historial ya está vacío","info",2000); return; }
   if(!_quitarConCola(_colaLleva("bio", function(){ return true; }), list.some(r => r && !r.synced), "el historial de Biomol", false,
-    "¿Borrar TODAS las "+list.length+" muestra(s) locales del historial Biomol (48 h)?\nNo afecta a lo ya enviado a Google Sheets.")) return;   // T6.6
+    "¿Borrar TODAS las "+list.length+" muestra(s) locales del historial Biomol?\nNo afecta a lo ya enviado a Google Sheets.")) return;   // T6.6
   _bioSave([]);
   _bioSesMem = {};
   _bioSesSave({});
@@ -27815,7 +27930,7 @@ function renderBiomol(){
    AS TÉCNICO (AsT) — módulo de supervisión técnica
    ──────────────────────────────────────────
    • Almacenamiento: clave única AST_REC_KEY → JSON array de hasta AST_MAX
-     registros con TTL AST_TTL (48 h), purga vía pruneAst().
+     registros; lo enviado se retira a las 48 h (AST_TTL) y lo pendiente no caduca: purga vía pruneAst().
    • Hoja destino: Registro_Supervisión. NO es append-only: el GAS hace UPSERT
      por la columna "ID", que es la ÚLTIMA de la hoja (ver buildAstPayload).
    • Tipo_revisión se DERIVA automáticamente de Estadío_observado.
@@ -27926,7 +28041,8 @@ function collectAst(){
     } else if(el.type === "date"){
       d[el.name] = isValidDate(el.value) ? el.value : "";
     } else {
-      d[el.name] = sanitizeStr(el.value);
+      // 2026-12-24 (diagnóstico, punto 2) · hasta donde deja escribir la casilla: los comentarios admiten 500 y se guardaban cortados a 200.
+      d[el.name] = sanitizeStr(el.value, Math.max(200, el.maxLength || 0));
     }
   });
   // Multiselecciones → CSV "valor1, valor2, ..."
@@ -32367,7 +32483,7 @@ function trasRevSinGuardar(model, guardado, i){
    Medido antes de decidir: `?p=rows` sobre `Registro_Traslado` funciona hoy sin
    tocar el GAS, pero devuelve las 936 filas del histórico entero y tarda entre
    2 y 52 s — la banda que ya documenta la memoria del proyecto. El store local
-   (`larv4_tras_records`, TTL 48 h) tiene lo mismo que hace falta y abre al
+   (`larv4_tras_records`; lo enviado, 48 h) tiene lo mismo que hace falta y abre al
    instante, también sin señal.
 
    🔑 Y LA MARCA QUE SE ENSEÑA NO ES UNA CREENCIA DE LA APP: `syncedAt` lo sella
@@ -32477,7 +32593,7 @@ function trasHistHtml(){
         + '</div>'
         + '<button class="th-x" type="button" onclick="trasHistCerrar()" aria-label="Cerrar historial">✕</button>'
       + '</div>'
-      + '<div class="th-aviso">Se guardan <b>48 horas</b> en este teléfono. «✅ Llegó al Sheet» es lo que confirmó el servidor al sincronizar, no una suposición.</div>'
+      + '<div class="th-aviso">Sin enviar se guardan hasta enviarlos; enviados, <b>48 horas</b> más. «✅ Llegó al Sheet» es lo que confirmó el servidor al sincronizar, no una suposición.</div>'
       + '<div class="th-list">' + cuerpo + '</div>'
     + '</div>'
   + '</div>';
@@ -32668,7 +32784,7 @@ function trasFotosHtml(){
         + '</div>'
         + '<button class="tf-x" type="button" onclick="trasFotosCerrar()" aria-label="Cerrar fotos">✕</button>'
       + '</div>'
-      + '<div class="tf-aviso">Se guardan <b>48 horas</b> en este teléfono, junto al viaje. '
+      + '<div class="tf-aviso">Se guardan en este teléfono con su viaje: hasta enviarlo y <b>48 horas</b> más. '
         + '<b>No</b> se envían a Google Sheets.</div>'
       + '<div class="tf-list">' + cuerpo + '</div>'
       + '<div class="tf-pie">'
@@ -34338,7 +34454,7 @@ function collectMicDraft(){
       rows.push(d);
     });
     const obsEl = document.getElementById("mic-obs-"+fmtKey);
-    sections[fmtKey] = { rows, obs: obsEl ? sanitizeStr(obsEl.value) : "" };
+    sections[fmtKey] = { rows, obs: obsEl ? sanitizeStr(obsEl.value, OBS_MAX) : "" };
   });
   const selEl = document.getElementById("mic-fmt-sel");
   const activeFmt = (selEl && selEl.value) ? selEl.value : (prev.activeFmt || "larv-muestra");
@@ -34593,7 +34709,7 @@ function micSectionHtml(fmtKey, draft){
       <div style="margin-bottom:8px">${chips}</div>${datalists}
       <div class="tw"><table class="ft" style="font-size:10.5px"><thead><tr><th class="tqh" style="min-width:30px">#</th>${ths}</tr></thead><tbody id="mic-tb-${fmtKey}">${rowsHtml}</tbody></table></div>
       <div class="ff" style="margin-top:8px"><label>Observaciones — ${escapeHtml(fmt.label)}</label>
-        <textarea id="mic-obs-${fmtKey}" placeholder="Observaciones (opcional)…" oninput="micDraftTouch()" style="width:100%;min-height:44px">${escapeHtml(sec.obs||"")}</textarea></div>
+        <textarea id="mic-obs-${fmtKey}" maxlength="${OBS_MAX}" placeholder="Observaciones (opcional)…" oninput="micDraftTouch()" style="width:100%;min-height:44px">${escapeHtml(sec.obs||"")}</textarea></div>
     </div>
   </div>`;
 }
@@ -34923,7 +35039,7 @@ function buildMicPayload(records){
     const en = comp.entero||{}, le = comp.levad||{};
     row.push(_n(en.crudo), _n(en.ufc));
     row.push(_n(le.crudo), _n(le.ufc));
-    row.push(sanitizeStr(d.obs||""));
+    row.push(sanitizeStr(d.obs||"", OBS_MAX));
     // Fase 2 — contexto nuevo
     row.push(sanitizeStr(d.origen||""), sanitizeStr(d.etapa||""), sanitizeStr(d.componente||""),
              sanitizeStr(d.laboratorio||""), sanitizeStr(d.raceways||""), sanitizeStr(d.tanques||""),
@@ -35510,7 +35626,7 @@ function collectCalDraft(){
       rows.push(d);
     });
     const obsEl = document.getElementById("cal-obs-"+fmtKey);
-    sections[fmtKey] = { rows, obs: obsEl ? sanitizeStr(obsEl.value) : "" };
+    sections[fmtKey] = { rows, obs: obsEl ? sanitizeStr(obsEl.value, OBS_MAX) : "" };
   });
   const selEl = document.getElementById("cal-fmt-sel");
   const activeFmt = (selEl && selEl.value) ? selEl.value : (prev.activeFmt || "larv");
@@ -35723,7 +35839,7 @@ if(typeof document!=="undefined" && !window.__calKeyNav){
 /* ══════════════════════════════════════════════════════════════════════════
    SELECCIÓN TIPO EXCEL EN GRILLAS  (#2)
    ──────────────────────────────────────────────────────────────────────────
-   Aplica a las grillas: Maduración (Salas/Tanques/Lotes), Biomol, y
+   Aplica a las grillas: Maduración (Salas/Tanques), Biomol, y
    Microbiología/Calidad de Agua (Nuevo análisis). Permite:
      • Click en una celda = ancla (selección simple, edición normal).
      • Shift+Click en otra = selecciona el RECTÁNGULO ancla→destino.
@@ -36129,8 +36245,8 @@ function calSectionHtml(fmtKey, draft){
       <div style="font-size:9.5px;color:var(--tx3);margin-bottom:3px">🧩 Columnas (clic para ocultar/mostrar; reversible):</div>
       <div style="margin-bottom:8px">${chips}</div>
       <div class="tw"><table class="ft" style="font-size:10.5px"><thead><tr><th class="tqh" style="min-width:30px">#</th>${ths}</tr></thead><tbody id="cal-tb-${fmtKey}">${rowsHtml}</tbody></table></div>
-      <div class="ff" style="margin-top:8px"><label>Observaciones — ${escapeHtml(fmt.label)}</label>
-        <textarea id="cal-obs-${fmtKey}" placeholder="Observaciones (opcional)…" oninput="calDraftTouch()" style="width:100%;min-height:44px">${escapeHtml(sec.obs||"")}</textarea></div>
+      <div class="ff" style="margin-top:8px"><label>Observaciones — ${escapeHtml(fmt.label)} · no va a la hoja</label>
+        <textarea id="cal-obs-${fmtKey}" maxlength="${OBS_MAX}" placeholder="Observaciones (opcional)…" oninput="calDraftTouch()" style="width:100%;min-height:44px">${escapeHtml(sec.obs||"")}</textarea></div>
     </div>
   </div>`;
 }
@@ -36718,7 +36834,7 @@ function collectPatDraft(){
       const get=(k)=>{ const el=tr.querySelector(`[name="pat_${fila}_${k}"]`); return el?el.value:""; };
       d.muestra=sanitizeStr(get("muestra")); d.lote=sanitizeStr(get("lote")); d.sexo=sanitizeStr(get("sexo"));
       PAT_GROUP_KEYS.forEach(k=> d[k]=sanitizeStr(get(k)));
-      d.peso=sanitizeStr(get("peso")); d.obs=sanitizeStr(get("obs"));
+      d.peso=sanitizeStr(get("peso")); d.obs=sanitizeStr(get("obs"), OBS_MAX);
       rows.push(d);
     });
   }
@@ -36758,7 +36874,7 @@ function patGradoRecalc(){
 
 // ── Render: grilla ─────────────────────────────────────
 function patRowHtml(fila, d){
-  const txt=(k,w,ph)=>`<td><input class="mic-in" type="text" name="pat_${fila}_${k}" oninput="patDraftTouch()" onpaste="patGridPaste(event)" value="${escapeHtml(d[k]||"")}" placeholder="${ph||""}" style="min-width:${w}px"></td>`;
+  const txt=(k,w,ph)=>`<td><input class="mic-in" type="text" name="pat_${fila}_${k}" maxlength="${k==="obs"?OBS_MAX:200}" oninput="patDraftTouch()" onpaste="patGridPaste(event)" value="${escapeHtml(d[k]||"")}" placeholder="${ph||""}" style="min-width:${w}px"></td>`;
   const num=(k)=>`<td><input class="mic-in" type="text" inputmode="decimal" name="pat_${fila}_${k}" oninput="patGradoRecalc();patDraftTouch()" onpaste="patGridPaste(event)" value="${escapeHtml(d[k]||"")}" style="min-width:54px;text-align:center"></td>`;
   const sexo=`<td><select class="mic-in" name="pat_${fila}_sexo" oninput="patDraftTouch()" onpaste="patGridPaste(event)" style="min-width:80px">`
     + ["","Macho","Hembra"].map(o=>`<option value="${o}"${(d.sexo||"")===o?" selected":""}>${o||"—"}</option>`).join("") + `</select></td>`;
@@ -36969,7 +37085,7 @@ function buildPatPayload(records){
       sanitizeStr(d.muestra||""), sanitizeStr(d.sexo||"")
     ];
     PAT_GROUP_KEYS.forEach(k=> row.push(_n(d[k])));
-    row.push(_n(d.peso), sanitizeStr(d.obs||""));
+    row.push(_n(d.peso), sanitizeStr(d.obs||"", OBS_MAX));
     row.push(sanitizeStr(d.sid||""));   // Sesión
     row.push(sanitizeStr(d.lote||""));  // Lote (última columna)
     return row;
@@ -40225,7 +40341,7 @@ function _renderBlancoCalidad(fp, d, _tqn, tec, _corrida, fecha, lbl){
         <div class="mf"><label>Módulo</label><input value="${mLabel(curMod)}" readonly></div>
         <div class="mf"><label>Corrida</label><input name="corrida" value="${_corrida}" placeholder="Ej. 552"></div>
         <div class="mf"><label>Fecha</label><input type="date" name="fecha" value="${d.fecha||today()}"></div>
-        <div class="mf"><label>Hora</label><input type="time" name="hora" value="${ev(d,'hora','')}"></div>
+        <div class="mf"><label>Hora · no va a la hoja</label><input type="time" name="hora" value="${ev(d,'hora','')}"></div>
       </div>
       <div class="tw"><table class="ft">
         <thead>
@@ -40285,14 +40401,14 @@ function _renderBlancoPlg(fp, d, _tqn, tec, _corrida, fecha, lbl){
         <div class="mf"><label>Módulo</label><input value="${mLabel(curMod)}" readonly></div>
         <div class="mf"><label>Fecha</label><input type="date" name="fecha" value="${d.fecha||today()}"></div>
         <div class="mf"><label>Corrida</label><input name="corrida" value="${_corrida}" placeholder="Ej. 552"></div>
-        <div class="mf"><label>N° Siembra</label><input name="siembra" value="${ev(d,'siembra')}" placeholder="1"></div>
+        <div class="mf"><label>N° Siembra · no va a la hoja</label><input name="siembra" value="${ev(d,'siembra')}" placeholder="1"></div>
       </div>
       <div class="tw"><table class="ft">
         <thead>
           <tr>
             <th class="tqh">Tanque</th>
             <th>Lote</th>
-            <th>Estadio</th>
+            <th>Estadio · no va a la hoja</th>
             <th>PL / Gramo</th>
             <th>Plg (manual)</th>
           </tr>
@@ -40331,7 +40447,7 @@ function _renderBlancoParams(fp, d, _tqn, tec, _corrida, fecha, lbl){
         <div class="mf"><label>Módulo</label><input value="${mLabel(curMod)}" readonly></div>
         <div class="mf"><label>Fecha</label><input type="date" name="fecha" value="${d.fecha||today()}"></div>
         <div class="mf"><label>Corrida</label><input name="corrida" value="${_corrida}" placeholder="Ej. 552"></div>
-        <div class="mf"><label>Estadío</label><input name="estadio" value="${evU(d,'estadio')}" placeholder="Ej. PL1" style="text-transform:uppercase" oninput="upInp(this)"></div>
+        <div class="mf"><label>Estadío · no va a la hoja</label><input name="estadio" value="${evU(d,'estadio')}" placeholder="Ej. PL1" style="text-transform:uppercase" oninput="upInp(this)"></div>
       </div>
       <div class="tw"><table class="ft" style="font-size:10.5px">
         <thead>
@@ -40342,8 +40458,8 @@ function _renderBlancoParams(fp, d, _tqn, tec, _corrida, fecha, lbl){
       </table></div>
       <div class="ffoot">
         <div class="ff" style="min-width:260px"><label>Observaciones del turno</label>
-          <textarea name="obs" placeholder="Notas generales…">${escapeHtml(d.obs||"")}</textarea></div>
-        <div class="ff"><label>Técnico Responsable</label>
+          <textarea name="obs" maxlength="500" placeholder="Notas generales…">${escapeHtml(d.obs||"")}</textarea></div>
+        <div class="ff"><label>Técnico Responsable · no va a la hoja</label>
           <input name="tec" value="${tec}" placeholder="Nombre del técnico"></div>
       </div>
       ${_blancoSaveArea("params", fecha)}
@@ -40376,9 +40492,9 @@ function _renderBlancoPoblacion(fp, d, _tqn, tec, _corrida, fecha, lbl){
       <div class="meta">
         <div class="mf"><label>Módulo</label><input value="${mLabel(curMod)}" readonly></div>
         <div class="mf"><label>Fecha</label><input type="date" name="fecha" value="${d.fecha||today()}"></div>
-        <div class="mf"><label>Hora</label><input type="time" name="hora" value="${ev(d,'hora','')}"></div>
+        <div class="mf"><label>Hora · no va a la hoja</label><input type="time" name="hora" value="${ev(d,'hora','')}"></div>
         <div class="mf"><label>Corrida</label><input name="corrida" value="${_corrida}" placeholder="Ej. 552"></div>
-        <div class="mf"><label>N° Siembra</label><input name="siembra" value="${ev(d,'siembra')}" placeholder="1"></div>
+        <div class="mf"><label>N° Siembra · no va a la hoja</label><input name="siembra" value="${ev(d,'siembra')}" placeholder="1"></div>
       </div>
       <div style="background:#f0fdf4;border:1.5px solid #86efac;border-radius:8px;padding:7px 12px;margin-bottom:10px;font-size:11px;color:#065f46;display:flex;align-items:center;gap:8px">
         <span style="font-size:16px">ℹ️</span>
@@ -40398,7 +40514,7 @@ function _renderBlancoPoblacion(fp, d, _tqn, tec, _corrida, fecha, lbl){
         <tbody>${rows}</tbody>
       </table></div>
       <div class="ffoot">
-        <div class="ff" style="min-width:260px"><label>Observaciones</label>
+        <div class="ff" style="min-width:260px"><label>Observaciones · no va a la hoja</label>
           <textarea name="obs" placeholder="Notas adicionales…">${escapeHtml(d.obs||"")}</textarea></div>
         <div class="ff"><label>Técnico Responsable</label>
           <input name="tec" value="${tec}" placeholder="Nombre del técnico"></div>
@@ -40435,7 +40551,7 @@ function _renderBlancoCalidadAgua(fp, d, _tqn, tec, _corrida, fecha, lbl){
         <div class="mf"><label>Módulo</label><input value="${mLabel(curMod)}" readonly></div>
         <div class="mf"><label>Fecha</label><input type="date" name="fecha" value="${d.fecha||today()}"></div>
         <div class="mf"><label>Corrida</label><input name="corrida" value="${_corrida}" placeholder="Ej. 552"></div>
-        <div class="mf"><label>N° Siembra</label><input name="siembra" value="${ev(d,'siembra')}" placeholder="1"></div>
+        <div class="mf"><label>N° Siembra · no va a la hoja</label><input name="siembra" value="${ev(d,'siembra')}" placeholder="1"></div>
       </div>
       <div class="tw"><table class="ft">
         <thead>
@@ -40489,7 +40605,7 @@ function _renderBlancoDespacho(fp, d, _tqn, tec, _corrida, fecha, lbl){
       <div class="meta">
         <div class="mf"><label>Módulo</label><input value="${mLabel(curMod)}" readonly></div>
         <div class="mf"><label>Fecha</label><input type="date" name="fecha" value="${d.fecha||today()}"></div>
-        <div class="mf"><label>Hora</label><input type="time" name="hora" value="${ev(d,'hora','')}"></div>
+        <div class="mf"><label>Hora · no va a la hoja</label><input type="time" name="hora" value="${ev(d,'hora','')}"></div>
         <div class="mf"><label>Corrida</label><input name="corrida" value="${_corrida}" placeholder="Ej. 552"></div>
       </div>
       <div class="tw"><table class="ft">
@@ -40688,11 +40804,11 @@ const STORAGE_NAMESPACES = {
   ficha:    { prefix: PRE,         ttl: TTL,            desc: "Fichas (24h tras sincronizar)" },
   recovery: { prefix: RPRE,        ttl: RTTL,           desc: "Snapshots auto-guardado (1h)" },
   foto:     { prefix: FPRE,        ttl: FTTL,           desc: "Fotos/Videos (24h)" },
-  alghist:  { prefix: ALGHIST_PRE, ttl: TTL,            desc: "Historial Lab. Algas pendiente (24h, máx 10/día)" },
+  alghist:  { prefix: ALGHIST_PRE, ttl: TTL,            desc: "Historial Lab. Algas (lo pendiente, hasta enviarlo)" },
   alglog:   { key:    ALGLOG_KEY,  ttl: ALGLOG_TTL_MS,  desc: "Bitácora Lab. Algas sincronizada (72h)" },
   cs:       { prefix: CS_PRE,                           desc: "Cantidad Sembrada por módulo (sin TTL — sólo local)" },
   ton:      { prefix: TON_PRE,                          desc: "Toneladas por tanque (Despacho — sin TTL — sólo local)" },
-  mad:      { prefix: MAD_PRE,                          desc: "Maduración (Salas/Tanques/Lotes — sin TTL)" },
+  mad:      { prefix: MAD_PRE,                          desc: "Maduración (lo enviado, MAD_RETENCION_MS; lo pendiente, hasta enviarlo)" },
   biomol:   { key:    BIO_REC_KEY, ttl: BIO_TTL,        desc: "Biomol · muestras (enviadas 48 h; pendientes hasta enviarlas)" },
   // Los análisis del día van APARTE de sus filas. Sin esta entrada el backup se
   // llevaba las muestras pero no a qué análisis pertenece cada una: al restaurar,
