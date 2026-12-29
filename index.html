@@ -1073,7 +1073,7 @@ td.gridsel-cell{background:rgba(0,191,165,.18)!important;outline:1.5px solid var
         • <em>Maduración Broodstock</em> → Carga semanal de piscinas (reemplazo por Fecha de corte + Piscina)<br>
         • <em>Maduración MATRIZ</em> / <em>Bitácora</em> / <em>Transferencias</em> → Registro reproductivo (por Trovan + Piscina + Código genético + Lote; por Trovan + Fecha + Tipo; por TR-ID + Trovan)<br>
         • <em>BIOMOL</em> → Diagnóstico molecular (reemplazo por sesión o por fecha)<br>
-        • <em>Registro_Supervisión</em> / <em>Registro_Traslado</em> / <em>Registro_Score</em> / <em>Registro_Auditoria</em> → módulo AsT (por ID)<br>
+        • <em>Registro_Supervisión</em> / <em>Registro_Traslado</em> / <em>Registro_Score</em> / <em>Registro_Auditoria</em> / <em>Equipos AsT</em> → módulo AsT (por ID)<br>
         • <em>Marea</em> → Mareas (reemplazo por fecha)<br>
         • <em>Registro_Desinfección</em> → Desinfección M01–M10 + CIO (upsert por Fecha+Módulo+Tipo+Categoría+Elemento)<br>
         • <em>Microbiología</em> / <em>Calidad de Agua</em> / <em>Patología en Fresco</em> → módulo Microbiología (reemplazo por sesión)<br>
@@ -3253,7 +3253,7 @@ function _enqueueSync(payload, reqId, url, mark){
   // es FIFO y esto empuja al final, así que si una versión más nueva del mismo registro
   // entra después, se escribe la última y gana.
   if(mark && mark.kind && Array.isArray(mark.keys) && mark.keys.length){
-    const supKeys = new Set(mark.keys);
+    const supKeys = _colaCubre(mark);
     q = q.filter(it => !(it && it.mark && it.mark.kind === mark.kind &&
       Array.isArray(it.mark.keys) && it.mark.keys.length && it.mark.keys.every(k => _colaClaveCubierta(mark.kind, supKeys, k))));
   }
@@ -3294,7 +3294,7 @@ function _colaAvisaDescartes(items, motivo){
 function _purgeQueueMark(mark){
   if(!mark || !mark.kind || !Array.isArray(mark.keys) || !mark.keys.length) return;
   try{
-    const supKeys = new Set(mark.keys);
+    const supKeys = _colaCubre(mark);
     const q  = _loadSyncQueue();
     const q2 = q.filter(it => !(it && it.mark && it.mark.kind === mark.kind &&
       Array.isArray(it.mark.keys) && it.mark.keys.length && it.mark.keys.every(k => _colaClaveCubierta(mark.kind, supKeys, k))));
@@ -3372,11 +3372,11 @@ function _quitarNoEnviado(enCola, que, femenino, borrar){
 function _colaSolapa(mark, hoja){
   if(hoja && _loadSyncQueue().some(it => it && it.payload && it.payload.sheetName === hoja && _colaSinLlaves(it.mark, mark))) return true;
   if(!mark || !mark.kind || !Array.isArray(mark.keys) || !mark.keys.length) return false;
-  const supKeys = new Set(mark.keys);
+  const supKeys = _colaCubre(mark);
   const cubre = (k) => _colaClaveCubierta(mark.kind, supKeys, k);
   return _loadSyncQueue().some(it => {
     if(!it || !it.mark || it.mark.kind !== mark.kind || !Array.isArray(it.mark.keys)) return false;
-    return it.mark.keys.filter(cubre).length > 0;
+    return [..._colaCubre(it.mark)].filter(cubre).length > 0;   // también lo que él reemplaza: anula filas de ese id
   });
 }
 /* 2026-11-04 (pauta A1) · Dos envíos de una hoja cuyas marcas no dicen si tocan los mismos registros: un formulario de Maduración marca
@@ -3392,8 +3392,8 @@ function _colaSePisan(previo, it){
   if(!previo || !it || !previo.payload || !it.payload || previo.payload.sheetName !== it.payload.sheetName) return false;
   if(_colaSinLlaves(previo.mark, it.mark)) return true;
   if(previo.mark.kind !== it.mark.kind) return false;
-  const supKeys = new Set(it.mark.keys);
-  return previo.mark.keys.filter(k => _colaClaveCubierta(previo.mark.kind, supKeys, k)).length > 0;
+  const supKeys = _colaCubre(it.mark);
+  return [..._colaCubre(previo.mark)].filter(k => _colaClaveCubierta(previo.mark.kind, supKeys, k)).length > 0;
 }
 /* 2026-11-04 (pauta A15) · Vaciar para que salga lo que espera, sin quedarse colgado del vaciado entero: con la cola llena y el GAS lento dura
    hasta ~43 min, y quien envía retenía su hoja y su ficha todo ese rato. Pasado el tope, lo suyo sigue a salvo en la cola y el vaciado sigue
@@ -3407,6 +3407,27 @@ const _colaRechazos = new Map();   // reqId → motivo: lo que el último vaciad
 // al envío → se marcan synced para que no sigan "pendientes" ni se reenvíen.
 // Solo se invoca con status "ok" (dato realmente en Sheets), nunca con
 // "rejected" (rechazo permanente: el dato NO se escribió).
+/* 28-12 (punto 9) · Un registro que PASÓ A OTRO id (corregida la fecha, la corrida o el módulo) lleva en su marca la versión de la que
+   viene: si ésa seguía en la cola, el envío nuevo la cubre y sale de ella. Con sólo el id nuevo, la vieja se entregaba DESPUÉS y volvía a
+   escribir en la hoja las filas que ésta acababa de anular. Con su hora fija: no cubre una versión posterior del id viejo.
+   Va en `cubre`, aparte de `keys` (auditoría de la B): `keys` dice de QUIÉN es el envío, y con el id viejo ahí una evaluación nueva con
+   ese id tomaba por suyas las filas de la corregida y acababa anulándolas. */
+function _colaMarcaDe(kind, rec){
+  const m = { kind: kind, keys: [rec.id + "@" + rec.ts] };
+  if(Array.isArray(rec.vieneDe) && rec.vieneDe.length) m.cubre = rec.vieneDe.slice();
+  return m;
+}
+/** Las claves que un envío cubre: las suyas y las de las versiones que reemplaza. */
+function _colaCubre(mark){
+  return new Set(mark.keys.concat(Array.isArray(mark.cubre) ? mark.cubre : []));
+}
+function _colaVieneDe(rec, anteriores, moverDe){
+  const de = [];
+  anteriores.forEach(function(r){ if(r && Array.isArray(r.vieneDe)) de.push.apply(de, r.vieneDe); });
+  if(moverDe) de.push(moverDe.id + "@" + moverDe.ts);
+  // Ni su propio id: volver a la fecha de antes ya lo cubre su clave de ahora.
+  return de.filter(function(k, i){ return de.indexOf(k) === i && k.slice(0, k.lastIndexOf("@")) !== rec.id; });
+}
 /** Marca de reconciliación para las fichas que se guardan con saveE (Datos, Parámetros,
  *  Desinfección). SELLA el `updatedAt` de cada una: al entregarse desde la cola sólo se
  *  marcará la que siga siendo EXACTAMENTE la que se envió. Sin ese sello, editar la ficha
@@ -5221,6 +5242,7 @@ function localSave(fid){
   // Si el navegador no persiste de verdad (cuota llena / incógnito), NO mentir
   // con "Guardado localmente": avisar y abortar. El guardado local es lo único
   // que hace localSave, así que un fallo aquí debe ser visible.
+  if(fid === "desinfeccion") _dxFechaCorregida(curMod, data);   // 28-12 (punto 7)
   if(!saveE(curMod, fid, data, false)){
     // 2026-11-12 (punto 38) · decía «usa Sincronizar», y el 🔄 de arriba envía lo GUARDADO; el que envía lo de pantalla es el ☁️ de la ficha.
     toast("❌ No se pudo guardar localmente. El almacenamiento del navegador está lleno o no es persistente (modo incógnito / 'borrar datos al salir'). Lo tecleado sigue en pantalla: «☁️ Guardar y sincronizar» lo envía igual a la hoja, sin guardar copia. Lo que ocupa el espacio, en ⚙ Config.","err",9000);
@@ -5268,6 +5290,7 @@ async function localSync(fid){
      Hasta hoy syncOneFicha armaba el envío con lo GUARDADO (loadE): la copia vieja, o ninguna, y la marca de enviada se la
      llevaba esa copia; lo tecleado no llegaba a la hoja y se perdía al recargar, sin aviso. */
   let _sinCopia = null;
+  if(fid === "desinfeccion") _dxFechaCorregida(curMod, data);   // 28-12 (punto 7)
   if(saveE(curMod, fid, data, false)){
     _formDirty = false;          // R3: lo tecleado quedó persistido
     _fichaGuardada(fid);         // punto 13
@@ -7081,7 +7104,34 @@ function _dxAnotarEnviado(m, payload){
   });
   const lim = new Date(Date.now() - DX_ENV_DIAS * 864e5).toISOString().slice(0, 10);
   Object.keys(mm).forEach(function(f){ if(f < lim) delete mm[f]; });
+  // Corregida la fecha y vaciado el día equivocado, se olvida: si ese día se registra después de verdad, nadie lo vacía.
+  if(mm[DX_CORR]){
+    Object.keys(mm[DX_CORR]).forEach(function(f){ if(!mm[f]) delete mm[DX_CORR][f]; });
+    if(!Object.keys(mm[DX_CORR]).length) delete mm[DX_CORR];
+  }
   if(!Object.keys(mm).length) delete o[m];
+  _lsSet(DX_ENV_KEY, JSON.stringify(o));
+}
+
+/* 28-12 (punto 7; usuario: «Preguntar si es corrección») · LA FECHA CORREGIDA DESPUÉS DE ENVIAR. La fecha es parte de la llave: al
+   cambiarla y volver a enviar, las filas del día equivocado se quedaban en la hoja, y contaban los dos días. Al guardar se pregunta; si
+   es una corrección se anota en `_corr` { día equivocado: día bueno } y el envío del día bueno lleva las del equivocado con «—».
+   Se llama ANTES de guardar: compara con lo guardado hoy de esa ficha. */
+const DX_CORR = "_corr";
+function _dxFechaCorregida(m, data){
+  const ex = loadE(m, "desinfeccion"), dia = function(d){ return isValidDate((d || {}).fecha || "") ? d.fecha : today(); };
+  if(!ex || !ex.data) return;
+  const antes = dia(ex.data), ahora = dia(data);
+  if(antes === ahora) return;
+  const o = _dxEnviados(), mm = (o[m] && typeof o[m] === "object") ? o[m] : null;
+  if(!mm) return;
+  const corr = Object.assign({}, mm[DX_CORR]);
+  // Una corrección aún sin enviar sigue al día bueno si éste cambia otra vez, y se olvida si se vuelve al de antes.
+  Object.keys(corr).forEach(function(f){ if(corr[f] === antes) corr[f] = ahora; });
+  if(Array.isArray(mm[antes]) && mm[antes].length
+    && confirm("Esta Desinfección ya se envió con la fecha " + antes + " y ahora lleva " + ahora + ".\n\n¿Es una CORRECCIÓN de la fecha?\n\n· Aceptar: el " + antes + " estaba mal; al enviar, sus filas quedan en «—» en la hoja y no cuentan.\n· Cancelar: son dos días distintos; los dos se quedan.")) corr[antes] = ahora;
+  delete corr[ahora];
+  if(Object.keys(corr).length) mm[DX_CORR] = corr; else delete mm[DX_CORR];
   _lsSet(DX_ENV_KEY, JSON.stringify(o));
 }
 
@@ -7117,7 +7167,12 @@ function buildDesinfeccionPayload(m, dato){
       if(og) rows.push([fecha, mLabel(m), corrida, t.label, "Observaciones generales", "—", "", og, ""]);
     }
   });
-  const ya = (_dxEnviados()[m] || {})[fecha];
+  const enviados = _dxEnviados()[m] || {}, ya = enviados[fecha], corr = enviados[DX_CORR] || {};
+  const vaciar = function(dia, k, antes){   // la fila que ya está en la hoja, con «—»
+    let p = null;
+    try{ p = JSON.parse(k); }catch(_){ p = null; }
+    if(Array.isArray(p) && p.length === 3) rows.push([dia, mLabel(m), corrida, p[0], p[1], p[2], DX_VACIO, DX_VACIO, antes.has("f:" + k) ? DX_VACIO : ""]);
+  };
   if(Array.isArray(ya) && ya.length){
     const hay = new Set(rows.map(_dxClave)), antes = new Set(ya);
     rows.forEach(function(r){
@@ -7125,12 +7180,15 @@ function buildDesinfeccionPayload(m, dato){
       DX_CELDAS.forEach(function(c){ if(r[c[1]] === "" && antes.has(c[0] + k)) r[c[1]] = DX_VACIO; });
     });
     ya.forEach(function(k){
-      if(hay.has(k)) return;
-      let p = null;
-      try{ p = JSON.parse(k); }catch(_){ p = null; }
-      if(Array.isArray(p) && p.length === 3) rows.push([fecha, mLabel(m), corrida, p[0], p[1], p[2], DX_VACIO, DX_VACIO, antes.has("f:" + k) ? DX_VACIO : ""]);
+      if(!hay.has(k)) vaciar(fecha, k, antes);
     });
   }
+  // 28-12 (punto 7) · y las del día equivocado cuya fecha se corrigió a ésta.
+  Object.keys(corr).forEach(function(dia){
+    if(corr[dia] !== fecha || !Array.isArray(enviados[dia])) return;
+    const antes = new Set(enviados[dia]);
+    enviados[dia].forEach(function(k){ vaciar(dia, k, antes); });
+  });
   return { sheetName: DESINF_SHEET, headers, rows };
 }
 
@@ -8728,7 +8786,8 @@ function _camBorrLeer(){ try{ const o = JSON.parse(localStorage.getItem(CAM_BORR
 function _camBorrPoner(k, e){
   const o = _camBorrLeer();
   if(e) o[k] = { fecha: today(), e: e }; else delete o[k];
-  try{ localStorage.setItem(CAM_BORR_KEY, JSON.stringify(o)); }catch(_){}
+  // 28-12 (punto 9) · sin espacio se callaba, y la encuesta a medias se perdía al salir.
+  if(!_lsSet(CAM_BORR_KEY, JSON.stringify(o)) && e) _avisoSinSitio("el borrador de la encuesta");
 }
 /** Cuántos borradores de encuesta esperan en este dispositivo (los pendientes del módulo). */
 function camPendientes(){ return Object.keys(_camBorrLeer()).length; }
@@ -15040,7 +15099,14 @@ function madIngCombinar(){
 }
 function madIngDesagrupar(btn){
   const comp=btn.closest(".mi-comp"); if(!comp) return;
-  const g=comp.querySelector(".mi-grupo"); if(g) g.value="";
+  const g=comp.querySelector(".mi-grupo"), antes=madIngGrupoDe(comp); if(g) g.value="";
+  /* 28-12 (punto 16) · las que siguen juntas pasan a llamarse por los códigos que quedan: conservaban el de la separada («A/B» sin B).
+     Con un solo código ya no hay grupo. */
+  if(antes){
+    const quedan=Array.prototype.filter.call(document.querySelectorAll("#mi-comps .mi-comp"), function(c){ return madIngGrupoDe(c)===antes; }), cgs=[];
+    quedan.forEach(function(c){ const e=c.querySelector(".mi-cg"), v=e?madIngNormCG(e.value):""; if(v && cgs.indexOf(v)===-1) cgs.push(v); });
+    quedan.forEach(function(c){ c.querySelector(".mi-grupo").value=cgs.length>1 ? cgs.join("/") : ""; });
+  }
   madIngRefrescar();
   toast("Composición separada del grupo.","info",2500);
 }
@@ -16283,6 +16349,8 @@ const MAD_BORR_FICHAS = {
   tratamientos: { panel:"fp-tratamientos", fecha:"mt-fecha" },
   alimentacion: { panel:"fp-alimentacion", fecha:"ma-fecha" }
 };
+// Los botones de esas fichas que cambian lo registrado sin teclear (28-12, punto 6). «Añadir» en blanco no cuenta: no hay nada que perder.
+const MAD_BORR_BOTONES = /^\s*mad(Ing(TanqueToggle|QuitarTanque|Repartir|Revertir|Combinar|Desagrupar|DelComp)|MovDelTramo|(Des|Mort|Fin|Trat)DelCard|Alim(TomaQuitar|Estandar|CopiarATodas))\(/;
 /* La fecha que la ficha tenía ANTES del cambio: es bajo la que hay que guardar lo que se deja.
    No se puede deducir del input, que para cuando salta el `onchange` ya lleva la nueva. */
 let _madBorrFecha = {};
@@ -16400,6 +16468,13 @@ function _madBorrEscuchar(ficha){
   };
   fp.addEventListener("input", alTeclear);
   fp.addEventListener("change", alTeclear);
+  /* 28-12 (punto 6) · los botones que cambian datos (elegir o quitar un tanque, repartir, agrupar, quitar una tarjeta…) no disparan
+     input ni change: lo hecho sólo con ellos no se guardaba y se perdía al recargar o al cambiar la fecha. El onclick del botón corre
+     antes que esto, así que se guarda ya el resultado. */
+  fp.addEventListener("click", function(ev){
+    const b = ev && ev.target && ev.target.closest ? ev.target.closest("[onclick]") : null;
+    if(b && MAD_BORR_BOTONES.test(b.getAttribute("onclick") || "")) alTeclear(ev);
+  });
 }
 /** R1 · la ficha se acaba de montar (con la fecha de hoy): si ese día tiene borrador, se trae. Sin esto, recargar la
  *  app la dejaba en blanco y lo tecleado sólo volvía cambiando de fecha y regresando. */
@@ -20102,6 +20177,8 @@ function madMortValidar(model){
       });
     });
     if(malas) return;
+    // 28-12 (punto 16; usuario: «Pedir el lote») · con sólo una observación se descartaba sin decirlo.
+    if(!lote && !conCifras.length && !conRevision.length && sanitizeStr(x.observaciones, 200)){ errores.push("El registro "+(i+1)+" trae una observación sin lote: escribe el lote o borra la observación."); return; }
     if(!lote && !conCifras.length && !conRevision.length) return;
     if(!lote){ errores.push("Falta el lote del registro "+(i+1)+"."); return; }
     if(!conCifras.length && !conRevision.length){ errores.push("El lote "+lote+" no trae ninguna cifra ni revisión de nauplios."); return; }
@@ -21345,6 +21422,9 @@ function madBsValidar(model){
     const fp=madBsDiaReal(p.fechaPeso);
     if(fp && corte && fp>corte) avisos.push("La piscina "+id+" tiene el peso fechado el "+fp+", DESPUÉS del corte ("+corte+"): revísalo en la hoja.");
     if(fp && madBsDiaReal(p.fechaSiembra) && fp<madBsDiaReal(p.fechaSiembra)) avisos.push("La piscina "+id+" tiene el peso fechado ANTES de su siembra: revísalo en la hoja.");
+    // 28-12 (punto 8; usuario: «Avisar y dejar subir»): con las notas del Excel sumadas puede pasar del tope de la hoja.
+    const letras=sanitizeStr(p.observacion, 1e5).length;
+    if(letras>500) avisos.push("La Observación de la piscina "+id+" tiene "+letras+" letras contando las notas del Excel: en la hoja caben 500 y las últimas "+(letras-500)+" no se suben. Acórtala en el Excel si hacen falta.");
     const s=_madBsNum(p.sobrevivencia);
     if(s!=="" && (s<0 || s>100)) avisos.push("La piscina "+id+" trae una sobrevivencia de "+s+": fuera de 0-100.");
     else if(s!=="" && s>0 && s<1) avisos.push("La piscina "+id+" trae una sobrevivencia de "+s+": parece una fracción sin convertir (¿"+_madBsR2(s*100)+" %?).");
@@ -26629,7 +26709,17 @@ function buildBioPayload(fecha, records, porFecha){
    comportamiento antiguo, que para ese día era el correcto porque sólo había un
    análisis— y arrastra a todos los análisis de esa fecha para no dejar fuera
    ninguno. A partir de ahí, cada uno va por su cuenta. */
+/* 28-12 (punto 5; usuario: «No enviar y avisar») · cuántas muestras guarda el equipo de un análisis cuya grilla está en pantalla y se vació:
+   sin filas no se guarda nada y salía lo viejo. 0 si no es el caso (con la grilla sin montar no se sabe: no cuenta). */
+function _bioVaciada(fecha, sid){
+  if(!document.querySelector('#fp-biomol [name^="bg_1_"]') || _collectBioGrid(fecha, sid).length) return 0;
+  return _bioRaw().filter(function(r){ return r && r.data && r.data.fecha === fecha && r.data.sid === sid; }).length;
+}
+function _bioAvisoVaciada(n){
+  toast("La grilla está vacía: no se envió nada de este análisis. Las " + n + " muestra(s) que tenía guardadas siguen en el equipo; ábrelas desde el historial (👁) para enviarlas o quitarlas.", "warn", 9000);
+}
 async function syncBioGrid(sopts){
+  { const _d = bioGridFecha(), _v = _bioVaciada(_d, bioSidActivo(_d)); if(_v){ _bioAvisoVaciada(_v); return; } }
   /* 2026-11-12 (punto 38; usuario: «Enviar en siete») · sin espacio para guardar, se envía igual lo que hay en pantalla, como en Tanques
      (A6): viaja la lista que no se pudo guardar, sin marca de enviado, y si llega (o queda en la cola) se retira lo que el equipo
      guardaba de ese análisis, o un 🔄 posterior mandaría lo viejo encima. */
@@ -26721,6 +26811,7 @@ async function syncAllPendingBio(){
   const tienePend = (sid) => _bioRaw().some(r => r && r.data && r.data.sid === sid && !r.synced);
   /* 2026-11-05 (pauta A12, usuario: «Enviar todo») · También los de OTROS días, de la fecha más vieja a la más nueva: el punto naranja los
      cuenta, y 🔄 sólo recorría la fecha de la grilla, así que no había forma de apagarlo desde aquí. */
+  const _vacia = _bioVaciada(fecha, activo);   // antes de ir a los otros: al volver, la grilla se repinta con lo guardado
   const _ses = _bioSesAll();
   const otros = Object.keys(_ses)
     .filter(sid => sid !== activo && _ses[sid] && isValidDate(_ses[sid].fecha) && tienePend(sid))
@@ -26748,7 +26839,8 @@ async function syncAllPendingBio(){
     _bioSid = activo; renderBiomol();
   }
   // El de pantalla va el último y SÍ rota: es lo que el analista espera al terminar.
-  if(_collectBioGrid().length || tienePend(activo)){
+  if(_vacia && tienePend(activo)) _bioAvisoVaciada(_vacia);
+  else if(!_vacia && (_collectBioGrid().length || tienePend(activo))){
     if(_syncRateQueda() < 1) _sinTurno++;
     else await syncBioGrid();
   }
@@ -29264,7 +29356,11 @@ function _scoreRegistrar(){
   // evaluación que ahora están vacíos (sólo siguiendo con ella: una NUEVA sobre una enviada no la toca, A9) y, en una corrección,
   // lo enviado de la de antes.
   const continua = _scoreOrigen === id ? raw0.find(function(r){ return r && r.id === id; }) : null;
-  const vivos = new Set(scoreFilas(m).map(function(f){ return f[f.length - 1]; }));
+  // 28-12 (usuario: «Sí, arreglarlo ahora») · ni lo que sigue vivo en OTRA evaluación del dispositivo, como en Auditoría: corregida la fecha y
+  // hecha después otra con la de antes, retocar la corregida anulaba en la hoja la buena.
+  const vivos = new Set();
+  [m].concat(raw0.filter(function(r){ return r && r.data && r.id !== id && !(moverDe && r.id === moverDe.id); }).map(function(r){ return r.data; }))
+    .forEach(function(d){ scoreFilas(d).forEach(function(f){ vivos.add(f[f.length - 1]); }); });
   const anular = [], vistos = new Set();
   const poner = function(a){ if(!a || !a.id || vivos.has(a.id) || vistos.has(a.id)) return; vistos.add(a.id); anular.push(a); };
   [continua, previa, moverDe].forEach(function(r){ if(r && Array.isArray(r.anular)) r.anular.forEach(poner); });
@@ -29278,6 +29374,7 @@ function _scoreRegistrar(){
   // `enviados`, sólo de la que continúa: lo de una que se pisa sigue en la hoja (A9) y no se anulará después.
   const rec = { id: id, ts: Date.now(), synced: false, data: JSON.parse(JSON.stringify(m)),
     enviados: continua ? _scoreEnviados(continua) : [], anular: anular };
+  rec.vieneDe = _colaVieneDe(rec, [continua, previa, moverDe], moverDe);   // 28-12 (punto 9)
   list.push(rec);
   if(!_scoreSave(list)) return null;
   _scoreOrigen = id;
@@ -29352,7 +29449,7 @@ async function syncAllPendingScore(){
   let enviados = 0, fallo = null;
   for(let i = 0; i < pending.length; i++){
     const rec = pending[i];
-    const opts = { dedupeSalt: rec.id + "@" + rec.ts, mark:{ kind:"score", keys:[rec.id + "@" + rec.ts] } };
+    const opts = { dedupeSalt: rec.id + "@" + rec.ts, mark:_colaMarcaDe("score", rec) };
     const entregado = await postPayload(buildScorePayload([rec]), url, opts);
     if(!entregado){ fallo = opts; break; }
     const l2 = _scoreRaw();
@@ -30202,6 +30299,7 @@ const EQA_ACC = ["Bien","No funciona","Extraviado","No tiene"];
 const EQA_ALCANCES = ["Equipo completo","Adaptador","Cable","Adaptador y cable"];
 const EQA_DIAS = 7;
 const EQA_DIF_MAX = 0.5;
+const EQA_CELDA = 500;   // el GAS corta ahí cada celda (cleanCell), sin decirlo
 // Lo que un suceso puede cambiar de un equipo: [clave, nombre en «Cambia»].
 const EQA_CAMPOS = [["equipo","Equipo"],["marca","Marca"],["codigo","Código"],["depto","Departamento"],["ubicacion","Ubicación"],
   ["encargado","Encargado"],["estado","Estado"],["adaptador","Adaptador"],["cable","Cable"]];
@@ -30420,7 +30518,14 @@ function eqaValidar(d, e, hoy, inv){
   if(f.registro === "Edición"){ falta("detalle", "el motivo"); if(e && !eqaCambios(f, e).length) err.push("no has cambiado nada"); }
   if(["Revisión","Trabajo","Traslado","Préstamo","Devolución"].indexOf(f.registro) >= 0) falta("firmo", "el nombre del encargado");   // el nombre, sí; la firma dibujada es opcional (2026-12-27, usuario)
   if(["Traslado","Préstamo","Devolución"].indexOf(f.registro) >= 0) falta("recibe", "el nombre de quien recibe");
+  eqaLetras(f, e).forEach(function(x){ if(x[1] > EQA_CELDA) err.push(x[0] + ": sobran " + (x[1] - EQA_CELDA) + " letras (en la hoja caben " + EQA_CELDA + "): acórtalo"); });
   return err;
+}
+/** 28-12 (punto 3; usuario: «Avisar en la ficha») · lo que ocuparán en la hoja las celdas que se arman juntando textos: [qué, letras]. */
+function eqaLetras(f, e){
+  if(f.registro === "Revisión") return [["las notas de los puntos", eqaSuceso(f, e).notas.length]];
+  if(f.registro === "Edición") return [["el motivo con los cambios", eqaSuceso(f, e).detalle.length]];
+  return [];
 }
 /** Qué campos del equipo cambian con lo tecleado, por su nombre. */
 function eqaCambios(f, e){
@@ -30440,7 +30545,7 @@ function eqaSuceso(d, e){
     EQA_CAMPOS.forEach(function(c){ if(f[c[0]] !== undefined) pon(c[0], f[c[0]]); });
     if(eqaGrupo(s.equipo) !== "tab"){ s.adaptador = ""; s.cable = ""; }
     if(f.registro === "Edición") s.detalle = eqaTxt(f.detalle + " (" + EQA_CAMPOS.filter(function(c){ return s[c[0]] !== eqaTxt(base[c[0]], 160); })
-      .map(function(c){ return c[1] + ": " + (eqaTxt(base[c[0]]) || "—") + " → " + (s[c[0]] || "—"); }).join("; ") + ")", 900);
+      .map(function(c){ return c[1] + ": " + (eqaTxt(base[c[0]]) || "—") + " → " + (s[c[0]] || "—"); }).join("; ") + ")", 4000);   // entero: eqaValidar no deja pasar de EQA_CELDA
   }
   if(f.registro === "Revisión"){
     const na = eqaNoAplica(e), at = [], ml = [], no = [], nt = [];
@@ -30698,8 +30803,15 @@ function eqaPunto(el){
   const fila = el.closest("[data-eqa-punto]");
   fila.querySelectorAll("button[data-v]").forEach(function(b){ _eqaPintarBoton(b, b === el); });
   const n = fila.querySelector("input[data-nota]"); if(n) n.style.display = v === "Bien" ? "none" : "";
-  _eqaPintarEstado();
+  _eqaPintarEstado(); _eqaPintarLetras();
   _eqaGuardarBorrador();
+}
+function _eqaLetrasTxt(f){
+  return eqaLetras(f, _eqaBase(f)).map(function(x){ return (x[1] > EQA_CELDA ? "⚠ " : "") + "En la hoja, " + x[0] + ": " + x[1] + " de " + EQA_CELDA + " letras" + (f.registro === "Revisión" ? " (cuentan los nombres de los puntos)" : ""); }).join("");
+}
+function _eqaPintarLetras(){
+  const t = document.getElementById("eqa-letras"); if(!t || !_eqaForm) return;
+  t.textContent = _eqaLetrasTxt(_eqaForm); t.style.color = t.textContent.charAt(0) === "⚠" ? "#b91c1c" : "#64748b";
 }
 const _EQA_COLOR = { "Bien":"#16a34a", "Atención":"#d97706", "Mal":"#dc2626" };
 function _eqaEstiloBoton(v, si){ return "padding:5px 10px;font-size:12px;border:1.5px solid " + _EQA_COLOR[v] + ";border-radius:8px;cursor:pointer;" + (si ? "background:" + _EQA_COLOR[v] + ";color:#fff;font-weight:700" : "background:transparent;color:" + _EQA_COLOR[v]); }
@@ -30725,6 +30837,7 @@ function eqaCampo(el){
   if(k === "lecEquipo" || k === "lecOtro") _eqaComparar();
   if(k === "alcance"){ const u = document.getElementById("eqa-ubic"); if(u) u.style.display = el.value === "Equipo completo" ? "" : "none"; }
   if(k === "equipo"){ const a = document.getElementById("eqa-acc"); if(a) a.style.display = eqaGrupo(el.value) === "tab" ? "" : "none"; }
+  _eqaPintarLetras();
   _eqaGuardarBorrador();
 }
 function _eqaCompTxt(f){
@@ -30938,6 +31051,7 @@ function _eqaFormHTML(){
       + '<div class="meta" style="margin-top:10px"><div class="mf"><label>Estado del equipo</label><select id="eqa-estado" data-k="estado" onchange="eqaCampo(this)">' + _eqaOpciones(EQA_ESTADOS, f.estadoMano ? f.estado : _eqaSugerido(f, e)) + '</select><span id="eqa-sugerido" style="font-size:11px;color:#64748b">Sugerido por los puntos; puedes cambiarlo.</span></div></div>';
   }
   h += '<div class="mf" style="margin-top:8px"><label>' + (r === "Edición" ? "Motivo del cambio *" : "Observaciones") + '</label><textarea data-k="detalle" rows="2" maxlength="500" oninput="eqaCampo(this)" style="width:100%;border:1.5px solid var(--bdr);border-radius:8px;padding:6px 8px">' + escapeHtml(f.detalle || "") + '</textarea></div>';
+  if(r === "Revisión" || r === "Edición"){ const l = _eqaLetrasTxt(f); h += '<div id="eqa-letras" style="font-size:11px;color:' + (l.charAt(0) === "⚠" ? "#b91c1c" : "#64748b") + '">' + escapeHtml(l) + '</div>'; }
   if(r !== "Alta" && r !== "Edición") h += '<div style="margin:10px 0"><b style="font-size:12px">Fotos (opcional; sólo salen en el PDF de esta tablet)</b><div id="eqa-fotos" style="margin-top:5px">' + _eqaFotosHTML() + '</div></div>';
   if(_EQA_FIRMAN[r]){
     const dos = _EQA_FIRMAN[r].length > 1, vuelta = r === "Devolución";
@@ -31066,6 +31180,7 @@ const AUD_SHEET      = "Registro_Auditoria";
 const AUD_REC_KEY    = "larv4_aud_records";
 const AUD_DRAFT_KEY  = "larv4_aud_draft";
 const AUD_ULT_KEY    = "larv4_aud_ultimos";
+const AUD_ORIGEN_KEY = "larv4_aud_origen";        // de qué guardada es el borrador: sin él, tras recargar no se sabía qué anular
 const AUD_TTL        = 7 * 24 * 60 * 60 * 1000;   // sólo para lo YA enviado
 const AUD_SIEMBRAS   = ["1ª","2ª","3ª"];
 const AUD_ORIGENES   = ["Omarsa","Texcumar"];
@@ -31159,6 +31274,19 @@ function audSiguientePartida(cosechas, mod, tq, sin){
   });
   return max + 1;
 }
+/* 28-12 (punto 4) · la partida va en el ID de la fila: reteclear el MISMO tanque (borrarlo y escribirlo) la cambiaba —la 1 pasaba a ser la
+   3— y la cosecha enviada quedaba dos veces en la hoja. Se recuerda la que tuvo cada fila en cada tanque y, si sigue libre, vuelve. */
+const _audPartidas = new WeakMap();
+function _audPartidaAlMover(L, i, antes){
+  const f = L[i], ahora = _audLlaveTq(f.modulo, f.tanque);
+  if(ahora === antes) return;
+  const suyas = _audPartidas.get(f) || {};
+  _audPartidas.set(f, suyas);
+  if(audEntero(f.partida) > 0) suyas[antes] = audEntero(f.partida);
+  const p = suyas[ahora];
+  f.partida = p && !L.some(function(c, j){ return j !== i && c && _audLlaveTq(c.modulo, c.tanque) === ahora && (audEntero(c.partida) || 1) === p; })
+    ? p : audSiguientePartida(L, f.modulo, f.tanque, i);
+}
 /** Lo que falta o está mal, en palabras; [] si se puede guardar. */
 function audValidar(d){
   const m = d || {}, err = [];
@@ -31211,7 +31339,7 @@ function audFilas(d){
         else if(k === "partida") pon(h, audEntero(v) || 1);
         else if(k === "ton" || k === "plg" || k === "larvasPeq"){ const x = audDecimal(v); pon(h, (x === "" || !isFinite(x)) ? "" : x); }
         else if(k === "tanque" || k === "tanqueDest") pon(h, _audTq(v));
-        else pon(h, _audTxt(v, 80));
+        else pon(h, _audTxt(v, 500));   // 28-12 (punto 8): a 80, una lista de guías o de piscinas llegaba cortada
       });
       pon("Observaciones", _audTxt(m.obs, 500));
       pon("Registrado por", _audTxt(m.registrado, 80));
@@ -31223,7 +31351,10 @@ function audFilas(d){
 }
 function buildAudPayload(records){
   const rows = [];
-  (records || []).forEach(function(r){ if(r && r.data) audFilas(r.data).forEach(function(f){ rows.push(f); }); });
+  (records || []).forEach(function(r){
+    if(r && r.data) audFilas(r.data).forEach(function(f){ rows.push(f); });
+    if(r && Array.isArray(r.anular)) r.anular.forEach(function(a){ if(a && a.id) rows.push(_audFilaAnulada(a)); });   // punto 4 (28-12)
+  });
   return { sheetName: AUD_SHEET, headers: AUD_HEADERS.slice(), rows: rows };
 }
 const _audDias = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400000);
@@ -31341,10 +31472,11 @@ function _audActual(){
     const raw = localStorage.getItem(AUD_DRAFT_KEY);
     const d = raw ? JSON.parse(raw) : null;
     _audModel = (d && typeof d === "object" && Array.isArray(d.siembras) && Array.isArray(d.transferencias) && Array.isArray(d.cosechas)) ? d : _audNueva();
+    if(_audModel === d) _audOrigen = localStorage.getItem(AUD_ORIGEN_KEY) || null;
   }catch(_){ _audModel = _audNueva(); }
   return _audModel;
 }
-function _audGuardarBorrador(){ if(!_lsSet(AUD_DRAFT_KEY, JSON.stringify(_audActual()))) _avisoSinSitio("el borrador de la Auditoría"); }   // T6.9
+function _audGuardarBorrador(){ if(!_lsSet(AUD_DRAFT_KEY, JSON.stringify(_audActual()))) _avisoSinSitio("el borrador de la Auditoría"); _lsSet(AUD_ORIGEN_KEY, _audOrigen || ""); }   // T6.9
 // Los campos de la cabecera (corrida, módulo, registrado por): guardan sin repintar (perderían el foco).
 function audCampo(el){
   const k = el && el.getAttribute("data-ak");
@@ -31359,9 +31491,10 @@ function audFila(el, recalcular){
   const sec = el.getAttribute("data-as"), i = Number(el.getAttribute("data-ai")), k = el.getAttribute("data-af");
   const m = _audActual(), f = (m[sec] || [])[i];
   if(!f || !k) return;
+  const _tqAntes = _audLlaveTq(f.modulo, f.tanque);
   f[k] = el.value;
-  // Un tanque o módulo nuevo en una cosecha: su partida es la siguiente libre de ESE tanque.
-  if(sec === "cosechas" && (k === "tanque" || k === "modulo")) f.partida = audSiguientePartida(m.cosechas, f.modulo, f.tanque, i);
+  // Un tanque o módulo nuevo en una cosecha: su partida es la siguiente libre de ESE tanque; si vuelve al que tenía, la suya.
+  if(sec === "cosechas" && (k === "tanque" || k === "modulo")) _audPartidaAlMover(m.cosechas, i, _tqAntes);
   _audGuardarBorrador();
   if(recalcular) _audRefrescarCalculos(sec, i);
 }
@@ -31430,7 +31563,7 @@ function audQuitarEl(el){
   const sec = el && el.getAttribute("data-as"), i = Number(el && el.getAttribute("data-ai"));
   const L = _audActual()[sec];
   if(!Array.isArray(L) || !L[i]) return;
-  if(!confirm("¿Quitar esta fila de la auditoría? (Si ya se envió, su fila sigue en la hoja: se corrige allí.)")) return;
+  if(!confirm("¿Quitar esta fila de la auditoría? (Si ya se envió, al guardar y enviar su fila queda anulada en la hoja.)")) return;
   L.splice(i, 1);
   _audGuardarBorrador();
   renderAud();
@@ -31666,6 +31799,7 @@ function audPegar(ev){
   }
   if(!filas.length){ toast("Nada de lo pegado es de la tabla de " + AUD_TIPO[sec] + ".", "warn", 5000); return; }
   const m = _audActual(), L = m[sec], malas = [];
+  const antes = sec === "cosechas" ? L.map(function(c){ return _audLlaveTq(c.modulo, c.tanque); }) : [];
   filas.forEach(function(f, dr){
     const i = i0 + dr;
     while(L.length <= i) L.push(_audFilaVacia(sec));
@@ -31677,10 +31811,12 @@ function audPegar(ev){
       else L[i][x.col[0]] = val;
     });
   });
-  // Las partidas de las cosechas tocadas, en orden: la siguiente libre de su tanque.
+  // Las partidas de las cosechas tocadas, en orden: la siguiente libre de su tanque. La que ya estaba y sigue en su tanque conserva la suya.
   if(sec === "cosechas"){
-    for(let i = i0; i < i0 + filas.length; i++) L[i].partida = "";
-    for(let i = i0; i < i0 + filas.length; i++) L[i].partida = audSiguientePartida(L, L[i].modulo, L[i].tanque, i);
+    const mueve = [];
+    for(let i = i0; i < i0 + filas.length; i++) if(!(antes[i] === _audLlaveTq(L[i].modulo, L[i].tanque) && audEntero(L[i].partida) > 0)) mueve.push(i);
+    mueve.forEach(function(i){ L[i].partida = ""; });
+    mueve.forEach(function(i){ L[i].partida = audSiguientePartida(L, L[i].modulo, L[i].tanque, i); });
   }
   _audGuardarBorrador();
   renderAud();
@@ -31695,7 +31831,7 @@ function audVaciarTablaEl(el){
   const sec = el && el.getAttribute("data-as"), L = _audActual()[sec];
   if(!Array.isArray(L)) return;
   if(!L.length){ toast("La tabla de " + AUD_TIPO[sec] + " ya está vacía.", "info", 2500); return; }
-  if(!confirm("¿Vaciar la tabla de " + AUD_TIPO[sec] + " (" + L.length + " fila(s))?\nEl resto de la auditoría no cambia. (Si ya se envió, sus filas siguen en la hoja: se corrigen allí.)")) return;
+  if(!confirm("¿Vaciar la tabla de " + AUD_TIPO[sec] + " (" + L.length + " fila(s))?\nEl resto de la auditoría no cambia. (Si ya se envió, al guardar y enviar sus filas quedan anuladas en la hoja.)")) return;
   _audActual()[sec] = [];
   _audGuardarBorrador();
   renderAud();
@@ -31780,6 +31916,34 @@ function _audLoQuePisa(previa, m){
   });
   return _llaveCamposPisa(previa, m, [["obs","Observaciones"], ["registrado","Registrado por"]], { faltan: faltan, cambian: cambian });
 }
+/* 28-12 (punto 4; usuario: «Anularla como en Score») · LO QUE SE QUITA O CAMBIA DE ID EN UNA AUDITORÍA YA ENVIADA. La hoja se escribe por
+   el ID de cada fila (corrida·módulo·tanque·partida…) y el Apps Script no borra: al corregir uno de esos datos quedaban la vieja y la
+   nueva, y la cosecha contaba dos veces. La vieja viaja ANULADA: su mismo ID, sin cantidades y «⛔ ANULADA · …» en Tipo (el sistema no
+   la carga: filaAnulada, src/core/sheets.js). `enviados`: las filas de ESTA auditoría que llegaron a la hoja; `anular`: lo que espera.
+   El mismo método que el Score (ver _scoreEnviados). */
+function _audRefs(filas){
+  const c = function(h){ return AUD_HEADERS.indexOf(h); };
+  return (filas || []).filter(function(f){ return f && f[c("ID")] && String(f[c("Tipo")]).indexOf("⛔") !== 0; }).map(function(f){
+    return { id: f[c("ID")], que: f[c("Tipo")], corrida: f[c("Corrida")], modulo: f[c("Módulo")], tanque: f[c("Tanque")] };
+  });
+}
+function _audEnviadas(rec){
+  if(!rec) return [];
+  const ya = Array.isArray(rec.enviados) ? rec.enviados.slice() : [];
+  const suma = function(l){ l.forEach(function(x){ if(!ya.some(function(y){ return y.id === x.id; })) ya.push(x); }); };
+  if((rec.synced || rec.syncedAt) && rec.data) suma(_audRefs(audFilas(rec.data)));
+  const pre = String(rec.id) + "@";   // y lo que espera en la cola (cualquier versión suya): llegará
+  _loadSyncQueue().forEach(function(it){
+    const k = it && it.mark;
+    if(k && k.kind === "auditoria" && Array.isArray(k.keys) && k.keys.some(function(x){ return String(x).indexOf(pre) === 0; })) suma(_audRefs(it.payload && it.payload.rows));
+  });
+  return ya;
+}
+function _audFilaAnulada(a){
+  const v = { "Tipo": "⛔ ANULADA · " + a.que + " · " + a.motivo, "Corrida": a.corrida, "Módulo": a.modulo, "Tanque": a.tanque, "ID": a.id };
+  return AUD_HEADERS.map(function(h){ return Object.prototype.hasOwnProperty.call(v, h) ? v[h] : ""; });
+}
+const _audDescribir = (d) => "corrida " + _audCorr(d) + " · " + _audTxt(d && d.modulo, 10);
 // Valida y guarda la auditoría en el dispositivo como PENDIENTE (la misma corrida · módulo la sustituye).
 function _audRegistrar(){
   const m = _audActual();
@@ -31793,21 +31957,43 @@ function _audRegistrar(){
   if(_futAud.length){ toast("⚠ " + _futAud.join(" · ") + ": no se guarda ni se envía.", "warn", 9000); return null; }
   const id = _audEvalId(m);
   // A9 · Otra auditoría con esta llave: lo suyo no se pisa sin preguntar. Seguir con la misma no pregunta.
-  const previa = _audOrigen === id ? null : _audRaw().find(function(r){ return r && r.id === id; });
+  const raw0 = _audRaw();
+  // Punto 4 (28-12) · la abierta cambió de corrida o módulo: ¿corrección u otra auditoría?
+  const orig = (_audOrigen && _audOrigen !== id) ? raw0.find(function(r){ return r && r.id === _audOrigen; }) : null;
+  let moverDe = null;
+  if(orig){
+    const viejo = _audDescribir(orig.data), nuevo = _audDescribir(m);
+    if(confirm("Esta auditoría estaba guardada como la de " + viejo + ".\n\n¿Es una CORRECCIÓN y pasa a ser la de " + nuevo + "?\n"
+      + "(Aceptar: se corrige; en la hoja, las filas de antes quedan anuladas.)")) moverDe = orig;
+    else if(!confirm("¿La guardas como OTRA auditoría, la de " + nuevo + ", aparte de la de " + viejo + "?\n(Cancelar: no se guarda nada.)")) return null;
+  }
+  const previa = _audOrigen === id ? null : raw0.find(function(r){ return r && r.id === id; });
   const pregunta = previa ? _preguntaPorLlave("una auditoría de esta corrida y módulo", previa, _audLoQuePisa(previa.data, m)) : "";
   if(pregunta && !confirm(pregunta)) return null;
-  const list = _audRaw().filter(function(r){ return r && r.id !== id; });
-  const rec = { id: id, ts: Date.now(), synced: false, data: JSON.parse(JSON.stringify(m)) };
+  const continua = _audOrigen === id ? raw0.find(function(r){ return r && r.id === id; }) : null;
+  const fuera = moverDe ? moverDe.id : null;
+  const list = raw0.filter(function(r){ return r && r.id !== id && r.id !== fuera; });
+  // No se anula lo que sigue vivo: en ésta o en otra auditoría del dispositivo (una fila puede ser de otro módulo que el de la planilla).
+  const vivos = new Set(), anular = [];
+  [m].concat(list.map(function(r){ return r.data; })).forEach(function(d){ _audRefs(audFilas(d)).forEach(function(x){ vivos.add(x.id); }); });
+  const poner = function(a){ if(!a || !a.id || vivos.has(a.id) || anular.some(function(y){ return y.id === a.id; })) return; anular.push(a); };
+  [continua, previa, moverDe].forEach(function(r){ if(r && Array.isArray(r.anular)) r.anular.forEach(poner); });
+  [[continua, "corregida o quitada en la ficha"], [moverDe, "pasó a la " + _audDescribir(m)]].forEach(function(p){
+    _audEnviadas(p[0]).forEach(function(x){ poner(Object.assign({}, x, { motivo: p[1] })); });
+  });
+  const rec = { id: id, ts: Date.now(), synced: false, data: JSON.parse(JSON.stringify(m)), enviados: _audEnviadas(continua), anular: anular };
+  rec.vieneDe = _colaVieneDe(rec, [continua, previa, moverDe], moverDe);   // 28-12 (punto 9)
   list.push(rec);
   if(!_audSave(list)) return null;
   _audOrigen = id;
+  _lsSet(AUD_ORIGEN_KEY, id);
   _lsSet(AUD_ULT_KEY, JSON.stringify({ registrado: m.registrado || "" }));
   return rec;
 }
 function audGuardar(){
   const rec = _audRegistrar();
   if(!rec) return;
-  toast("💾 Auditoría guardada en este dispositivo (" + audFilas(rec.data).length + " fila(s)): pendiente de enviar", "ok");
+  toast("💾 Auditoría guardada en este dispositivo (" + audFilas(rec.data).length + " fila(s)" + (rec.anular.length ? "; al enviar, " + rec.anular.length + " de antes quedan anuladas en la hoja" : "") + "): pendiente de enviar", "ok");
   renderAud(); updateDots(); updateSyncUI();
 }
 async function audEnviar(){
@@ -31869,12 +32055,19 @@ async function syncAllPendingAud(){
   let enviados = 0, fallo = null;
   for(let i = 0; i < pending.length; i++){
     const rec = pending[i];
-    const opts = { dedupeSalt: rec.id + "@" + rec.ts, mark:{ kind:"auditoria", keys:[rec.id + "@" + rec.ts] } };
+    const opts = { dedupeSalt: rec.id + "@" + rec.ts, mark:_colaMarcaDe("auditoria", rec) };
     const entregado = await postPayload(buildAudPayload([rec]), url, opts);
     if(!entregado){ fallo = opts; break; }
     const l2 = _audRaw();
     const j = l2.findIndex(function(x){ return x && x.id === rec.id && x.ts === rec.ts; });
-    if(j >= 0){ l2[j].synced = true; l2[j].syncedAt = Date.now(); _audSave(l2); }
+    if(j >= 0){
+      // Lo que ya está en la hoja: lo de antes y lo de ahora, menos lo que salió anulado.
+      const fuera = new Set((rec.anular || []).map(function(a){ return a.id; }));
+      l2[j].synced = true; l2[j].syncedAt = Date.now();
+      l2[j].enviados = _audEnviadas(l2[j]).filter(function(x){ return !fuera.has(x.id); });
+      l2[j].anular = [];
+      _audSave(l2);
+    }
     enviados++;
   }
   if(!fallo){
@@ -32621,7 +32814,9 @@ function trasFmtMin(min){
 function buildTrasPdfHtml(data){
   const d = data || {};
   const camiones = trasCamionesUI(d);
-  const revs = (Array.isArray(d.revisiones) ? d.revisiones : []).filter(trasRevConDatos);
+  const todas = Array.isArray(d.revisiones) ? d.revisiones : [];
+  const revs = todas.filter(trasRevConDatos);
+  const nParada = (r) => todas.indexOf(r) + 1;   // 28-12 (punto 16): la de la ficha y la hoja; saltada una, el papel las renumeraba
   const esc = (v) => escapeHtml(String(v == null ? "" : v));
   const dato = (v) => { const s = trasTxt(v); return s === "" ? '<span class="vac">—</span>' : esc(s); };
 
@@ -32643,7 +32838,7 @@ function buildTrasPdfHtml(data){
      sola tabla obliga a leer con lupa lo que se mira de un vistazo en carretera. */
   const matriz = (ci, cam, titulo, celda, media) => {
     const tinas = trasTinasEnUso(cam);
-    const filas = revs.map((r, i) => {
+    const filas = revs.map((r) => {
       const med = ((Array.isArray(r.camiones) ? r.camiones : [])[ci] || {}).tinas || {};
       // Sólo entran las tinas con un número de verdad. El DIVISOR es cuántas hay,
       // no cuántas tinas lleva el camión: contar una tina sin medir como cero
@@ -32656,7 +32851,7 @@ function buildTrasPdfHtml(data){
         return "<td>" + (v === "" ? '<span class="vac">—</span>' : esc(v)) + "</td>";
       }).join("");
       const prom = (media && num.length) ? (num.reduce((a,b)=>a+b,0)/num.length).toFixed(2) : "";
-      return "<tr><td class='np'>" + (i+1) + "</td><td>" + dato(r.hora) + "</td>"
+      return "<tr><td class='np'>" + nParada(r) + "</td><td>" + dato(r.hora) + "</td>"
         + "<td class='lug'>" + dato(r.lugar) + "</td>" + tds
         + (media ? "<td class='med'>" + (prom === "" ? '<span class="vac">—</span>' : prom) + "</td>" : "")
         + "</tr>";
@@ -32671,13 +32866,13 @@ function buildTrasPdfHtml(data){
     const tinas = trasTinasEnUso(cam);
     // Alimentación y observaciones son de la PARADA, no de la tina: van en una lista
     // debajo de las matrices en vez de en una cuarta matriz que repetiría el valor.
-    const notas = revs.map((r, i) => {
+    const notas = revs.map((r) => {
       const med = ((Array.isArray(r.camiones) ? r.camiones : [])[ci] || {}).tinas || {};
       const alim = [];
       tinas.forEach(t => { const a = trasTxt((med[t]||{}).alim); if(a !== "" && alim.indexOf(a) === -1) alim.push(a); });
-      const obs = trasTxt(r.obs);
+      const obs = trasTxt(r.obs, 500);   // 28-12 (punto 8): el papel la cortaba a 200 y la hoja lleva 500
       if(!alim.length && obs === "") return "";
-      return "<div class='nota'><b>Parada " + (i+1) + "</b> · " + dato(r.hora)
+      return "<div class='nota'><b>Parada " + nParada(r) + "</b> · " + dato(r.hora)
         + (alim.length ? " · Alimentación: " + esc(alim.join(", ")) : "")
         + (obs !== "" ? " · " + esc(obs) : "") + "</div>";
     }).join("");
@@ -33570,6 +33765,13 @@ function _jsonOrdenado(v){
   const ord = (x) => Array.isArray(x) ? x.map(ord) : (x && typeof x === "object") ? Object.keys(x).sort().reduce((o, k) => { o[k] = ord(x[k]); return o; }, {}) : x;
   return JSON.stringify(ord(v));
 }
+// ¿Lo de pantalla no está guardado? La bandera, o la comparación con lo guardado (ver T7.2 en trasHistRevisar).
+function _trasSinGuardar(){
+  if(_trasFormDirty) return true;
+  // _quitados no cuenta: es contabilidad del envío (al entregarse queda [] en lo guardado y la pantalla no lo trae).
+  try{ const p = collectTraslado(), g = _trasClonar((trasRegistroActivo() || {}).data); delete p._quitados; delete g._quitados; return trasTieneDatos(p) && _jsonOrdenado(p) !== _jsonOrdenado(g); }catch(_){}   // con las claves ORDENADAS: la pantalla y lo guardado no las traen en el mismo orden (auditoría de B)
+  return false;
+}
 function trasHistRevisar(id){
   const list = loadTras();
   const rec = list.find(r => r && String(r.id) === String(id));
@@ -33578,11 +33780,7 @@ function trasHistRevisar(id){
   /* T7.2 (revisión del 15-11; pauta del 24-11) · _trasFormDirty se apaga en cada repintado interno (añadir camión, pasar de
      parada, marcar un insumo…): tras uno de ellos, «Revisar» cambiaba de viaje en silencio y lo tecleado se perdía. Se mira
      también si lo de pantalla difiere de lo GUARDADO (como trasRevSinGuardar). */
-  let _trasSucio = _trasFormDirty;
-  if(!_trasSucio){
-    try{ const p = collectTraslado(), g = (trasRegistroActivo() || {}).data || null; _trasSucio = trasTieneDatos(p) && _jsonOrdenado(p) !== _jsonOrdenado(g); }catch(_){}   // con las claves ORDENADAS: la pantalla y lo guardado no las traen en el mismo orden (auditoría de B)
-  }
-  if(_trasSucio){
+  if(_trasSinGuardar()){
     const seguir = confirm("El traslado abierto tiene cambios SIN guardar.\n\n"
       + "Aceptar = guardarlos y abrir el otro.\nCancelar = quedarse donde estás.");
     if(!seguir) return;
@@ -34351,9 +34549,10 @@ async function syncAllPendingTras(){
   }
   /* T7.1 (revisión del 15-11; pauta del 24-11) · el envío puede tardar más de un minuto en ruta, y el chequeador sigue anotando:
      repintar desde lo guardado borraba lo tecleado en la espera. Si hay algo tecleado, la ficha vuelve con lo de pantalla
-     (como al cambiar de pestaña, punto 1: _trasPintarAlVolver), y sigue marcada como sin guardar. */
+     (como al cambiar de pestaña, punto 1: _trasPintarAlVolver), y sigue marcada como sin guardar.
+     28-12 (punto 1) · con _trasSinGuardar, no sólo la bandera: pasar de parada en la espera la apagaba y se perdía igual. */
   if(curTab === "traslado"){
-    if(_trasFormDirty){ try{ _trasAlVolver = { data: collectTraslado(), sucio: true }; }catch(_){ _trasAlVolver = null; } }
+    if(_trasSinGuardar()){ try{ _trasAlVolver = { data: collectTraslado(), sucio: true }; }catch(_){ _trasAlVolver = null; } }
     _trasPintarAlVolver();
   }
   updateDots(); updateSyncUI();
@@ -34966,6 +35165,23 @@ function _labNum(v){
   } else t = t.replace(",", ".");
   const n = Number(t);
   return isFinite(n) ? n : NaN;
+}
+/* 28-12 (punto 2; usuario: «Marcar y no guardar») · una celda de número con algo que no lo es («<0,02», «Incontable», «++») llegaba VACÍA
+   a la hoja sin aviso. Se marca en rojo y no se guarda ni se envía hasta poner un número o vaciarla. Una raya suelta («-») es un vacío:
+   no se pierde nada. Mira sólo la grilla que está en pantalla. */
+function _labAvisoNoNumeros(sel){
+  const malos = [];
+  document.querySelectorAll(sel).forEach(function(tb){
+    tb.querySelectorAll('input[inputmode="decimal"]:not([readonly])').forEach(function(i){
+      const v = i.value.trim(), mal = v !== "" && !/^[-–—]+$/.test(v) && !isFinite(_labNum(v));
+      i.classList.toggle("inp-bad", mal);
+      if(mal) malos.push("«" + _nombreDeCampo(i) + "» dice «" + v.slice(0, 20) + "»");
+    });
+  });
+  if(!malos.length) return false;
+  toast("⚠ No se guardó: " + malos[0] + (malos.length > 1 ? " (y " + (malos.length - 1) + " celda(s) más)" : "")
+    + " y ahí va un número. Corrígelo o déjalo vacío (marcado en rojo); si hace falta, anótalo en Observaciones.", "err", 9000);
+  return true;
 }
 function micToSci(v){
   const n = _labNum(v);
@@ -35824,6 +36040,7 @@ function saveMicLocal(){
   const draft = collectMicDraft(); saveMicDraft(draft);
   if(!isValidDate(draft.meta.fechaMuestreo)){ toast("⚠️ Ingresa una Fecha de muestreo válida","warn",3500); return -1; }
   { const _fe=_labFechasError(draft.meta.fechaMuestreo, draft.meta.fechaResultados); if(_fe){ toast(_fe,"err",7000); return -1; } }   // punto 9
+  if(_labAvisoNoNumeros('[id^="mic-tb-"]')) return -1;
   // Corrida requerida SOLO si el formato ACTIVO es de Larvicultura · Muestra y
   // tiene datos (Maduración y Otras no usan corrida). Como solo se guarda el
   // formato activo, la validación también mira solo ese formato.
@@ -35912,6 +36129,20 @@ function micGuardarLocal(){
     if(ind) ind.textContent = "⏳ Guardado local · "+new Date().toLocaleString("es-EC");
   }
 }
+/* 28-12 (punto 5; usuario: «No enviar y avisar») · con la tabla vaciada, el análisis de pantalla no se guarda (no hay filas) y salía lo que
+   el equipo guardaba de él, lo viejo, sin decirlo. Se quita del envío y se dice; los demás pendientes salen igual. */
+function _labTablaVaciada(pendKeys, list, draft, clave){
+  const m = (draft && draft.meta) || {}, sid = m.sid || "", fmt = draft && draft.activeFmt;
+  const suyas = list.filter(function(r){
+    const d = r && r.data;
+    return d && !r.synced && (d.sid || "") === sid && (!d.formato || !fmt || d.formato === fmt)
+      && (sid !== "" || (d.fechaMuestreo === m.fechaMuestreo && String(d.corrida || "") === String(m.corrida || "")));   // heredada, sin sid
+  });
+  if(!suyas.length) return false;
+  suyas.forEach(function(r){ pendKeys.delete(clave(r.data)); });
+  toast("La tabla está vacía: de este análisis no se envió nada. Las " + suyas.length + " muestra(s) que tenía guardadas siguen en el equipo; ábrelas desde el historial para enviarlas o quitarlas.", "warn", 9000);
+  return true;
+}
 async function syncMic(){
   const n = saveMicLocal();
   if(n < 0) return;                    // validación (-1) o almacenamiento lleno (-2): ya avisó
@@ -35922,6 +36153,7 @@ async function syncMic(){
   const list = _micRaw();
   const pendKeys = new Set();
   list.forEach(r=>{ if(!r.synced && r.data) pendKeys.add(micSessionKey(r.data)); });
+  if(n === 0 && _labTablaVaciada(pendKeys, list, loadMicDraft(), micSessionKey) && pendKeys.size === 0) return;
   if(pendKeys.size === 0){ toast("No hay muestras pendientes","info",2500); return; }
   // Envía TODAS las filas de cada sesión con pendientes (la hoja reemplaza la sesión completa).
   const toSend = list.filter(r=> r.data && pendKeys.has(micSessionKey(r.data)));
@@ -37304,6 +37536,7 @@ function saveCalLocal(){
   const draft=collectCalDraft(); saveCalDraft(draft);
   if(!isValidDate(draft.meta.fechaMuestreo)){ toast("⚠️ Ingresa una Fecha de muestreo válida","warn",3500); return -1; }
   { const _fe=_labFechasError(draft.meta.fechaMuestreo, draft.meta.fechaResultados); if(_fe){ toast(_fe,"err",7000); return -1; } }   // punto 9
+  if(_labAvisoNoNumeros('[id^="cal-tb-"]')) return -1;
   // Identidad de sesión: cada "Nuevo análisis" tiene un sid estable (ver Bacteriología).
   // Analista obligatorio para CREAR el registro (mismo motivo que en Bacteriología: si no,
   // el registro queda con una clave de sesión que el formulario ya no puede alcanzar).
@@ -37383,6 +37616,7 @@ async function syncCal(){
   const list=_calRaw();
   const pendKeys=new Set();
   list.forEach(r=>{ if(!r.synced && r.data) pendKeys.add(calSessionKey(r.data)); });
+  if(n === 0 && _labTablaVaciada(pendKeys, list, loadCalDraft(), calSessionKey) && pendKeys.size === 0) return;
   if(pendKeys.size===0){ toast("No hay muestras pendientes","info",2500); return; }
   const toSend=list.filter(r=> r.data && pendKeys.has(calSessionKey(r.data)));
   // Rescate del atasco (ver Bacteriología): completa el Analista en lo pendiente sin él.
@@ -37980,6 +38214,7 @@ function savePatLocal(){
   const draft=collectPatDraft(); savePatDraft(draft);
   if(!isValidDate(draft.meta.fechaMuestreo)){ toast("⚠️ Ingresa una Fecha de muestreo válida","warn",3500); return -1; }
   { const _fe=_labFechasError(draft.meta.fechaMuestreo, draft.meta.fechaResultados); if(_fe){ toast(_fe,"err",7000); return -1; } }   // punto 9
+  if(_labAvisoNoNumeros('#pat-tb')) return -1;
   // Identidad de sesión: cada "Nuevo análisis" tiene un sid estable (ver Bacteriología).
   // Analista obligatorio para CREAR el registro (mismo motivo que en Bacteriología).
   const _hayFilasPat = (draft.rows||[]).some(patRowHasData);
@@ -38054,6 +38289,7 @@ async function syncPat(){
   const list=_patRaw();
   const pendKeys=new Set();
   list.forEach(r=>{ if(!r.synced && r.data) pendKeys.add(patSessionKey(r.data)); });
+  if(n === 0 && _labTablaVaciada(pendKeys, list, loadPatDraft(), patSessionKey) && pendKeys.size === 0) return;
   if(pendKeys.size===0){ toast("No hay muestras pendientes","info",2500); return; }
   const toSend=list.filter(r=> r.data && pendKeys.has(patSessionKey(r.data)));
   // Rescate del atasco (ver Bacteriología): completa el Analista en lo pendiente sin él.
