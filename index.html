@@ -2978,6 +2978,147 @@ function buildControlPayload(m, dato){
   };
 }
 
+/* 2026-12-31 (punto 12; usuario: «Borrarla, preguntando antes») · LO QUE SE BORRA EN UNA FICHA YA ENVIADA TAMBIÉN SE BORRA EN LA HOJA.
+   El Apps Script funde la fila y una celda vacía CONSERVA lo que había: vaciar una celda de Larvicultura y volver a enviar dejaba el valor
+   viejo, y la app decía «enviada». Ahora se anota lo que cada ficha mandó (por módulo, fecha, ficha, tanque —y hora, en Parámetros— y
+   columna); lo anotado que ya no está viaja en `vaciar`, como en 📝 Blanco, después de preguntar. El Apps Script lo entiende desde el
+   30-11 y sólo vacía columnas de Blanco (_blancoVaciable), nunca llaves, Corrida, Técnico ni lo del otro sistema.
+     · Sólo lo que mandó ESTE equipo con ESTA ficha: si se quitó con 🗑 y se empezó otra (otro `savedAt`), no hay nada que borrar.
+     · Si otra ficha del equipo también mandó esa celda (Estadío, Población…), la hoja se queda con el valor de esa otra.
+     · Lo borrado que sólo llegó a la COLA queda como null hasta que la cola lo ENTREGA (_lvEntregado). Mientras tanto cada envío vuelve a
+       llevarlo, sin preguntar otra vez: el siguiente retira de la cola al anterior (_enqueueSync), y la cola también puede perderlo
+       (rechazado por la hoja, o por su tope).
+   Una ficha que ya no está en el equipo no ocupa sitio: se olvida al anotar otra. */
+const LV_ENV_KEY = PRE + "larv_enviado_v1";
+function _lvEnviados(){
+  try{ const o = JSON.parse(localStorage.getItem(LV_ENV_KEY) || "{}"); return (o && typeof o === "object" && !Array.isArray(o)) ? o : {}; }
+  catch(_){ return {}; }
+}
+function _lvLlave(r, esCtrl){ return esCtrl ? String(r[4]) + "|" + String(r[1]) : String(r[3]) + "|"; }
+/** Las celdas que UNA ficha pone en la hoja: { "TQ 1|": { 12: 7 } } (en Parámetros, "TQ 1|02:00"). */
+function _lvCeldas(m, f, data, fecha){
+  const esCtrl = f === "params", d = Object.assign({}, data, { fecha: fecha }), out = {};
+  const p = esCtrl ? buildControlPayload(m, d) : buildDatosPayload(m, [f], { dataByFicha: { [f]: d }, fecha: fecha });
+  p.rows.forEach(function(r){
+    r.forEach(function(v, c){
+      if(v === "" || v === null || v === undefined || !_blancoVaciable(c, esCtrl)) return;
+      const k = _lvLlave(r, esCtrl);
+      (out[k] = out[k] || {})[c] = v;
+    });
+  });
+  return out;
+}
+/** El envío con lo que hay que borrar. `entradas`: { ficha: { data, savedAt, date } }, lo que lleva este envío.
+ *  Devuelve { payload, lista (lo que se borra, para preguntar), anotar(enCola) (sólo cuando llegó o quedó en la cola) }. */
+function _lvPlan(m, payload, entradas){
+  const fichas = Object.keys(entradas).filter(function(f){ return entradas[f] && entradas[f].savedAt; });
+  const plan = { payload: payload, lista: [], anotar: function(){} };
+  if(!fichas.length || !payload) return plan;
+  const esCtrl = fichas[0] === "params", vacio = function(v){ return v === "" || v === null || v === undefined; };
+  const _f0 = entradas[fichas[0]].data.fecha || "";
+  const fecha = payload.rows.length ? payload.rows[0][0] : (isValidDate(_f0) ? _f0 : today());
+  const antes = ((_lvEnviados()[m] || {})[fecha]) || {};
+  const rows = payload.rows.map(function(r){ return r.slice(); }), vaciar = rows.map(function(){ return []; }), donde = {};
+  rows.forEach(function(r, i){ donde[_lvLlave(r, esCtrl)] = i; });
+  const nombres = loadTqNames(m), tanques = new Set(Array.from({ length: TQS }, function(_, i){ return String(nombres[i] || ("TQ " + (i+1))); }));
+  // La observación del turno va en la primera fila: si pasó a otra, se limpia la de antes sin contarla como borrado.
+  const hayObs = esCtrl && rows.some(function(r){ return !vacio(r[7]); });
+  const nuevo = {};
+  let cambia = false;
+  fichas.forEach(function(f){
+    const celdas = _lvCeldas(m, f, entradas[f].data, fecha), a = antes[f], borradas = [];
+    nuevo[f] = { n: entradas[f].savedAt, d: entradas[f].date || today(), c: celdas, borradas: borradas };
+    if(!a || a.n !== entradas[f].savedAt || !a.c) return;
+    Object.keys(a.c).forEach(function(k){
+      const corte = k.lastIndexOf("|"), tq = k.slice(0, corte), hora = k.slice(corte + 1);
+      Object.keys(a.c[k]).forEach(function(cs){
+        const c = Number(cs), valor = a.c[k][cs];
+        if(celdas[k] && !vacio(celdas[k][c])) return;                 // sigue en la ficha
+        // El tanque cambió de nombre: no es un borrado. Se sigue anotando.
+        if(!tanques.has(tq)){ (celdas[k] = celdas[k] || {})[c] = valor; return; }
+        let i = donde[k];
+        if(i !== undefined && !vacio(rows[i][c])) return;             // la pone otra ficha de este mismo envío
+        if(i === undefined){
+          const fila = payload.headers.map(function(){ return ""; });
+          fila[0] = fecha;
+          if(esCtrl){ fila[1] = hora; fila[3] = mLabel(m); fila[4] = tq; } else { fila[2] = mLabel(m); fila[3] = tq; }
+          i = donde[k] = rows.push(fila) - 1; vaciar.push([]);
+        }
+        cambia = true;
+        const otra = Object.keys(antes).filter(function(g){ return fichas.indexOf(g) === -1 && antes[g].c && antes[g].c[k] && !vacio(antes[g].c[k][c]); })[0];
+        if(otra){ rows[i][c] = antes[otra].c[k][c]; return; }
+        if(vaciar[i].indexOf(c) === -1){
+          vaciar[i].push(c);
+          if(valor !== null && !(hayObs && c === 7)) plan.lista.push(payload.headers[c] + " · " + tq + (hora ? " · " + hora : "") + " (" + valor + ")");
+        }
+        borradas.push([k, c]);
+      });
+    });
+  });
+  if(cambia) plan.payload = Object.assign({}, payload, { rows: rows, vaciar: vaciar });
+  plan.anotar = function(enCola){
+    const o = _lvEnviados(), mm = (o[m] && typeof o[m] === "object") ? o[m] : (o[m] = {}), dd = mm[fecha] || (mm[fecha] = {});
+    fichas.forEach(function(f){
+      const x = nuevo[f];
+      if(enCola) x.borradas.forEach(function(b){ (x.c[b[0]] = x.c[b[0]] || {})[b[1]] = null; });
+      dd[f] = { n: x.n, d: x.d, c: x.c };
+    });
+    Object.keys(o).forEach(function(mk){
+      Object.keys(o[mk]).forEach(function(fe){
+        Object.keys(o[mk][fe]).forEach(function(f){ if(localStorage.getItem(PRE + mLabel(isNaN(mk) ? mk : Number(mk)) + "_" + f + "_" + o[mk][fe][f].d) === null) delete o[mk][fe][f]; });
+        if(!Object.keys(o[mk][fe]).length) delete o[mk][fe];
+      });
+      if(!Object.keys(o[mk]).length) delete o[mk];
+    });
+    _lsSet(LV_ENV_KEY, JSON.stringify(o));   // sin sitio para anotarlo, el envío sigue: sólo se pierde esta corrección
+  };
+  return plan;
+}
+/** La cola entregó este envío: lo que borraba ya está borrado en la hoja, y se olvida. */
+function _lvEntregado(it){
+  const p = it && it.payload, mk = it && it.mark;
+  if(!p || !Array.isArray(p.vaciar) || !mk || mk.kind !== "fichas" || !Array.isArray(mk.keys)) return;
+  const o = _lvEnviados(), esCtrl = String(p.sheetName).indexOf("Control_Tanque ") === 0;
+  let cambia = false;
+  mk.keys.forEach(function(key){
+    const x = String(key).split("|");
+    p.rows.forEach(function(r, i){
+      const reg = ((o[x[0]] || {})[r[0]] || {})[x[1]], fila = reg && reg.c && reg.c[_lvLlave(r, esCtrl)];
+      if(fila) (p.vaciar[i] || []).forEach(function(c){ if(fila[c] === null){ delete fila[c]; cambia = true; } });
+    });
+  });
+  if(cambia) _lsSet(LV_ENV_KEY, JSON.stringify(o));
+}
+/** Las entradas de unas fichas de HOY para _lvPlan; `datos`, si el envío los lleva completados (corrida, técnico). */
+function _lvEntradas(m, fichas, datos){
+  const o = {};
+  fichas.forEach(function(f){ const e = loadE(m, f); if(e) o[f] = { data: (datos && datos[f]) || e.data, savedAt: e.savedAt, date: e.date }; });
+  return o;
+}
+/** Pregunta antes de borrar en la hoja. false = no se envía; la ficha queda pendiente. */
+function _lvConfirmar(plan, nombre){
+  const n = plan.lista.length;
+  if(!n || confirm("🗑 " + nombre + ": vas a BORRAR " + n + " valor(es) que este equipo ya había enviado a la hoja:\n\n"
+    + plan.lista.slice(0, 8).map(function(x){ return "• " + x; }).join("\n") + (n > 8 ? "\n… y " + (n - 8) + " más" : "")
+    + "\n\nSe borra lo que haya AHORA en esas celdas, aunque otro equipo lo haya corregido.\n\nAceptar = borrarlos y enviar lo demás.\nCancelar = no enviar nada; la ficha queda pendiente.")) return true;
+  toast("ℹ️ " + nombre + " no se envió: sigue pendiente. Si no querías borrar, vuelve a escribir el valor.", "warn", 6500);
+  return false;
+}
+/* 2026-12-31 (punto 12; usuario: «O₂ 2,5–10 y temperatura 20–40») · los límites de OD y °C de Parámetros y de 📝 Blanco, los del O₂ de Salas.
+   La ficha los lleva en sus casillas (collect → _rangeGuard); esto es para lo que se guardó antes de que los tuviera. Devuelve cuáles. */
+const PAR_LIMITES = { od:[2.5, 10], tc:[20, 40] };
+function _parFueraDeRango(data){
+  return Object.keys(data || {}).filter(function(k){
+    const l = PAR_LIMITES[k.slice(0, 2)], v = data[k];
+    if(!l || k.charAt(2) !== "_" || v === "" || v === null || v === undefined) return false;
+    return Number(v) < l[0] || Number(v) > l[1];
+  }).map(function(k){ const x = k.split("_"); return (x[0] === "od" ? "OD" : "°C") + " · TQ " + (Number(x[1]) + 1) + " · " + x[2] + " = " + data[k]; });
+}
+function _parAvisoFuera(fuera, nombre, que){
+  toast("⚠️ " + nombre + " no se envió: lectura(s) fuera de rango (OD " + PAR_LIMITES.od.join("–") + ", °C " + PAR_LIMITES.tc.join("–") + "): "
+    + fuera.slice(0, 3).join("; ") + (fuera.length > 3 ? " y " + (fuera.length - 3) + " más" : "") + ". " + que, "err", 12000);
+}
+
 /* ══════════════════════════════════════════
    SYNC ENGINE
 ══════════════════════════════════════════ */
@@ -3737,6 +3878,7 @@ async function flushSyncQueue(opts){
       if(it.reqId && await _verifyReqId(it.reqId)){
         sent++;
         _entregados.add(_claveCola(it));
+        _lvEntregado(it);   // 31-12 (punto 12)
         if(_reconcileMark(it.mark)) reconciled = true;
         continue;
       }
@@ -3751,6 +3893,7 @@ async function flushSyncQueue(opts){
         sent++;
         if((now - (it.ts || 0)) >= SYNCQ_VIEJO_MS) viejos++;
         _entregados.add(_claveCola(it));
+        _lvEntregado(it);   // 31-12 (punto 12)
         if(_reconcileMark(it.mark)) reconciled = true;   // F3: entregado → marca los registros locales
       } else if(res === "rejected" && _esRechazoDeEntorno(_info.message)){
         // El dato está bien; lo que falta se arregla FUERA (re-desplegar el GAS, poner
@@ -4112,6 +4255,7 @@ async function _syncAllCuerpo(){
   let _movRetenido = false;  // 2026-11-04 · lo guardado de Movimientos no se envió: ante «¿movimiento repetido?», se contestó que no
   let _ingRetenido = false;  // 2026-11-09 (pendiente 26) · lo mismo con Ingreso, ante «¿ingreso repetido?»
   let _salasFuera = false;   // 30-12 (punto 5) · Salas o Zonas con una lectura guardada fuera de los límites: esa fila no sale
+  const _lvSin = [];         // 31-12 (punto 12) · Larvicultura: lo que no salió (no se confirmó el borrado, o una lectura fuera de límites)
   let _finSinPeso = false;   // 30-12 (punto 5) · un Fin de Ciclo guardado sin su peso total: no sale
   let _finRetenido = false;  // 2026-11-09 (pendiente 26) · y con Fin de Ciclo, ante «¿cierre repetido?»
   let _tratRetenido = false; // 2026-11-09 (pendiente 26) · y con Tratamientos, ante «¿tratamiento repetido?»
@@ -4268,10 +4412,13 @@ async function _syncAllCuerpo(){
       pendDatos.forEach(f => _datosHechas.add(f));
       total++;
       toast("Enviando " + _nomDatos + "…","info",2000);
-      const dp = buildDatosPayload(curMod, pendDatos, { dataByFicha:_g.datos, fecha:_g.fecha });
+      const _lv = _lvPlan(curMod, buildDatosPayload(curMod, pendDatos, { dataByFicha:_g.datos, fecha:_g.fecha }), _lvEntradas(curMod, pendDatos, _g.datos));
+      const dp = _lv.payload;
       if(dp.rows.length > 0){
         const opts = { mark: _marcaFichas(curMod, pendDatos) };
+        if(!_lvConfirmar(_lv, _nomDatos)){ total--; _lvSin.push(_nomDatos); continue; }
         const sent = await postPayload(dp, url, opts);
+        if(sent || opts.outcome === "queued") _lv.anotar(!sent);   // 31-12 (punto 12)
         if(sent){
           _marcarEnviado(opts);   // con su Historial
           ok++;
@@ -4287,10 +4434,17 @@ async function _syncAllCuerpo(){
     if(getStatus(curMod,"params")==="pending"){
       total++;
       toast("Enviando Parámetros…","info",2000);
-      const cp = buildControlPayload(curMod);
-      if(cp.rows.length > 0){
+      const _lv = _lvPlan(curMod, buildControlPayload(curMod), _lvEntradas(curMod, ["params"]));
+      const cp = _lv.payload, _fuera = _parFueraDeRango((loadE(curMod, "params") || {}).data);
+      if(_fuera.length){
+        total--; _lvSin.push("Parámetros");
+        _parAvisoFuera(_fuera, "Parámetros", "Corrígelas en su ficha.");
+      } else if(cp.rows.length > 0 && !_lvConfirmar(_lv, "Parámetros")){
+        total--; _lvSin.push("Parámetros");
+      } else if(cp.rows.length > 0){
         const opts = { mark: _marcaFichas(curMod, ["params"]) };
         const sent = await postPayload(cp, url, opts);
+        if(sent || opts.outcome === "queued") _lv.anotar(!sent);   // 31-12 (punto 12)
         if(sent){
           _marcarEnviado(opts);
           ok++;
@@ -4327,8 +4481,8 @@ async function _syncAllCuerpo(){
   /* 2026-09-30 · con Tanques retenido ante «¿ronda repetida?», «Sin datos nuevos» y «Todo sincronizado» serían FALSOS:
      queda Tanques pendiente, y se dice. */
   // H1 (2026-10-13) · y lo mismo con Desoves retenido ante «¿desove repetido?»: se dice qué queda pendiente.
-  const _tqPend = [_salasFuera ? "Salas pendiente (lectura fuera de rango)" : "", _finSinPeso ? "Fin de Ciclo pendiente (falta el peso total)" : "", _tqRetenido ? "Tanques pendiente (¿ronda repetida?)" : "", _tqQuitado ? "Tanques pendiente (días ya quitados)" : "", _desRetenido ? "Desoves pendiente (¿desove repetido?)" : "", _movRetenido ? "Movimientos pendiente (¿movimiento repetido?)" : "", _ingRetenido ? "Ingreso pendiente (¿ingreso repetido?)" : "", _finRetenido ? "Fin de Ciclo pendiente (¿cierre repetido?)" : "", _tratRetenido ? "Tratamientos pendiente (¿tratamiento repetido?)" : "", _mortRetenido ? "Inf. Supervisor pendiente (¿sustituir el del día?)" : ""].filter(Boolean).join(" · ");
-  _tqRetenido = _tqRetenido || _salasFuera || _finSinPeso || _tqQuitado || _desRetenido || _movRetenido || _ingRetenido || _finRetenido || _tratRetenido || _mortRetenido;
+  const _tqPend = [_salasFuera ? "Salas pendiente (lectura fuera de rango)" : "", _lvSin.length ? _lvSin.join(" y ") + " sin enviar" : "", _finSinPeso ? "Fin de Ciclo pendiente (falta el peso total)" : "", _tqRetenido ? "Tanques pendiente (¿ronda repetida?)" : "", _tqQuitado ? "Tanques pendiente (días ya quitados)" : "", _desRetenido ? "Desoves pendiente (¿desove repetido?)" : "", _movRetenido ? "Movimientos pendiente (¿movimiento repetido?)" : "", _ingRetenido ? "Ingreso pendiente (¿ingreso repetido?)" : "", _finRetenido ? "Fin de Ciclo pendiente (¿cierre repetido?)" : "", _tratRetenido ? "Tratamientos pendiente (¿tratamiento repetido?)" : "", _mortRetenido ? "Inf. Supervisor pendiente (¿sustituir el del día?)" : ""].filter(Boolean).join(" · ");
+  _tqRetenido = _tqRetenido || _salasFuera || _lvSin.length > 0 || _finSinPeso || _tqQuitado || _desRetenido || _movRetenido || _ingRetenido || _finRetenido || _tratRetenido || _mortRetenido;
   if(!total && _tqRetenido){ setSyncUI("pend", _tqPend); updateDots(); return; }
   /* 2026-11-05 (auditoría; usuario: «Decirlo bien») · Lo de días anteriores no lo envía 🔄 (es «☁️ Enviarlas»), pero tampoco se puede decir
      «No hay datos pendientes» mientras la cabecera y el aviso lo cuentan. */
@@ -4508,12 +4662,21 @@ async function _previasEnviarFichas(m, url){
     del.filter(function(x){ return x.ficha === "params"; }).forEach(function(x){ grupos.push({ items:[x], nombre:"Parámetros del " + _diaCorto(d), payload: buildControlPayload(m, conFecha(x)) }); });
     del.filter(function(x){ return x.ficha === "desinfeccion"; }).forEach(function(x){ grupos.push({ items:[x], nombre:"Desinfección del " + _diaCorto(d), payload: buildDesinfeccionPayload(m, conFecha(x)) }); });
     for(const g of grupos){
+      let _lv = null;
+      if(g.items[0] && g.items[0].ficha !== "desinfeccion"){   // 31-12 (punto 12)
+        const _fuera = g.items[0].ficha === "params" ? _parFueraDeRango(g.items[0].e.data) : [], ent = {};
+        if(_fuera.length){ _parAvisoFuera(_fuera, g.nombre, "Descártala en el aviso de días anteriores y pasa las lecturas buenas a la hoja."); continue; }
+        g.items.forEach(function(x){ ent[x.ficha] = { data: conFecha(x), savedAt: x.e.savedAt, date: x.dia }; });
+        _lv = _lvPlan(m, g.payload, ent); g.payload = _lv.payload;
+        if(!_lvConfirmar(_lv, g.nombre)) continue;
+      }
       if(!g.payload || !Array.isArray(g.payload.rows) || !g.payload.rows.length){ r.vacias += g.items.length; continue; }
       const keys = [], stamps = {};
       g.items.forEach(function(x){ const k = m + "|" + x.ficha + "|" + x.dia; keys.push(k); stamps[k] = x.e.updatedAt; });
       const opts = { mark:{ kind:"fichas", keys:keys, stamps:stamps } };
       const sent = await postPayload(g.payload, url, opts);
       if(g.items[0] && g.items[0].ficha === "desinfeccion" && (sent || opts.outcome === "queued")) _dxAnotarEnviado(m, g.payload);   // A10
+      if(_lv && (sent || opts.outcome === "queued")) _lv.anotar(!sent);
       if(sent){ _reconcileFichas(opts.mark); r.ok++; }   // la misma conciliación que una entrega de la cola
       else if(opts.outcome === "queued") r.cola++;
       else { r.malo = { outcome:opts.outcome, gasMessage:opts.gasMessage, nombre:g.nombre }; return r; }
@@ -5386,9 +5549,11 @@ async function syncOneFicha(fid, sinCopia){
   const _mod = curMod;   // el módulo de ESTE envío: al salir de la ficha, curMod cambia
 
   if(fid === "params"){
-    const cp = buildControlPayload(curMod, sinCopia || undefined);
-    if(cp.rows.length > 0){
-      sent = await postPayload(cp, url, opts);
+    const _lv = _lvPlan(_mod, buildControlPayload(curMod, sinCopia || undefined), sinCopia ? {} : _lvEntradas(_mod, [fid]));
+    if(!_lvConfirmar(_lv, FICHA_LABELS[fid]||fid)){ setSyncUI("idle","Sin enviar"); updateDots(); updateSyncUI(); return; }
+    if(_lv.payload.rows.length > 0){
+      sent = await postPayload(_lv.payload, url, opts);
+      if(sent || opts.outcome === "queued") _lv.anotar(!sent);   // 31-12 (punto 12)
     } else { hadRows = false; }
     if(sent) _marcarEnviado(opts);
   } else if(fid === "desinfeccion"){
@@ -5400,9 +5565,11 @@ async function syncOneFicha(fid, sinCopia){
     } else { hadRows = false; }
     if(sent) _marcarEnviado(opts);
   } else if(["calidad","plg","poblacion","calagua","despacho"].includes(fid)){
-    const dp = buildDatosPayload(curMod, [fid], sinCopia ? { dataByFicha: { [fid]: sinCopia } } : undefined);
-    if(dp.rows.length > 0){
-      sent = await postPayload(dp, url, opts);
+    const _lv = _lvPlan(_mod, buildDatosPayload(curMod, [fid], sinCopia ? { dataByFicha: { [fid]: sinCopia } } : undefined), sinCopia ? {} : _lvEntradas(_mod, [fid]));
+    if(!_lvConfirmar(_lv, FICHA_LABELS[fid]||fid)){ setSyncUI("idle","Sin enviar"); updateDots(); updateSyncUI(); return; }
+    if(_lv.payload.rows.length > 0){
+      sent = await postPayload(_lv.payload, url, opts);
+      if(sent || opts.outcome === "queued") _lv.anotar(!sent);   // 31-12 (punto 12)
     } else { hadRows = false; }
     if(sent) _marcarEnviado(opts);
   }
@@ -5904,8 +6071,8 @@ function renderParams(){
 
   const rows = Array.from({length:TQS},(_,i)=>{
     const cells = PTIMES.map(t=>
-      `<td><input class="pinp" type="number" name="od_${i}_${t}" value="${escapeHtml(d["od_"+i+"_"+t]||"")}" step="0.01" placeholder="-" oninput="chkParam(this,3,10)"></td>
-       <td><input class="pinp" type="number" name="tc_${i}_${t}" value="${escapeHtml(d["tc_"+i+"_"+t]||"")}" step="0.01" placeholder="-" oninput="chkParam(this,20,40)"></td>`
+      `<td><input class="pinp" type="number" name="od_${i}_${t}" value="${escapeHtml(d["od_"+i+"_"+t]||"")}" title="OD · TQ ${i+1} · ${t}" min="${PAR_LIMITES.od[0]}" max="${PAR_LIMITES.od[1]}" step="0.01" placeholder="-" oninput="chkParam(this,3,10)"></td>
+       <td><input class="pinp" type="number" name="tc_${i}_${t}" value="${escapeHtml(d["tc_"+i+"_"+t]||"")}" title="°C · TQ ${i+1} · ${t}" min="${PAR_LIMITES.tc[0]}" max="${PAR_LIMITES.tc[1]}" step="0.01" placeholder="-" oninput="chkParam(this,20,40)"></td>`
     ).join("");
     return `<tr><td class="tqc">${tqCell(curMod,i,_tqn)}</td>${cells}</tr>`;
   }).join("");
@@ -6715,19 +6882,24 @@ async function recalcSurvivalForCorrida(){
   if(!scan.corr){ toast("No hay una corrida activa para identificar los días","warn",3500); return; }
   if(!scan.days.length){ toast("No hay días de la corrida "+scan.corr+" en el historial","info",3500); return; }
 
+  /* 2027-01-01 (auditoría de B, H5) · el recálculo se queda con el módulo donde EMPEZÓ. El cuadro se puede cerrar con los envíos a medias, y
+     con `curMod` los días que faltaban salían a la hoja del módulo abierto después, con la población de éste. Por lo mismo, sus estados son
+     suyos (otro recálculo estrena los globales) y el panel sólo se pinta si sigue siendo el de este módulo. */
+  const _mod = curMod;
   // 1) Recalcular en memoria: historial (snapshots) + día de hoy (loadE).
-  _recalcAffected = {}; _recalcStatus = {}; _recalcMotivo = {};
+  const _afect = _recalcAffected = {}, _estado = _recalcStatus = {}, _motivo = _recalcMotivo = {};
+  const _pinta = function(nota){ if(curMod === _mod && _recalcAffected === _afect) _recalcRenderPanel(fechas, nota); };
   const fullHist = loadHist(curMod);
   let histChanged = false;
   fullHist.forEach(h=>{
     if(h.ficha === "poblacion" && String((h.data||{}).corrida||"").trim() === scan.corr && h.fecha){
       _recalcSvInData(h.data, cs) && (histChanged = true);
-      _recalcAffected[h.fecha] = h.data;   // referencia (sirve también para el PDF)
+      _afect[h.fecha] = h.data;   // referencia (sirve también para el PDF)
     }
   });
   if(histChanged) saveHistList(curMod, fullHist);
 
-  let _recalcHoyP = null;
+  let _recalcHoyP = null, _entHoy = null, _marcaHoy = null;
   const eP = loadE(curMod, "poblacion");
   if(eP && String((eP.data||{}).corrida||"").trim() === scan.corr){
     /* A11 (2026-11-06) · loadE devuelve los datos CONGELADOS (Object.freeze, por su caché), y el motor no corre en modo
@@ -6738,44 +6910,52 @@ async function recalcSurvivalForCorrida(){
     /* T2.5 (revisión del 15-11; pauta del 24-11) · la ficha cambió: queda SIN ENVIAR hasta que el reenvío de abajo llegue (antes se
        quedaba «✅» aunque el reenvío fallara o ni saliera). */
     saveE(curMod, "poblacion", dP, false);
-    _recalcAffected[dP.fecha || today()] = dP;   // el día de hoy gana su fecha
+    _afect[dP.fecha || today()] = dP;   // el día de hoy gana su fecha
     _recalcHoyP = dP.fecha || today();
+    // Como está AHORA: lo que se corrija en la ficha con los envíos a medias no va en este, y tiene que quedar pendiente.
+    _entHoy = _lvEntradas(_mod, ["poblacion"], { poblacion:dP });
+    if(typeof _marcaFichas === "function") _marcaHoy = _marcaFichas(_mod, ["poblacion"]);
     if(curTab === "poblacion") try{ renderPoblacion(); }catch(_){}
   }
 
-  const fechas = Object.keys(_recalcAffected).sort();
+  const fechas = Object.keys(_afect).sort();
   // 2) Reenviar a Google Sheets (si hay URL configurada).
   const url = gasUrl();
   const canSync = !!(url && isValidGasUrl(url));
-  _recalcRenderPanel(fechas, canSync ? "" : "Sin URL de Google Apps Script: se recalculó localmente, pero NO se reenvió. Configúrala y vuelve a pulsar 🔄.");
+  _pinta(canSync ? "" : "Sin URL de Google Apps Script: se recalculó localmente, pero NO se reenvió. Configúrala y vuelve a pulsar 🔄.");
   if(canSync && syncRateOk()){
     for(const f of fechas){
-      _recalcStatus[f] = "…"; _recalcRenderPanel(fechas, "");
+      _estado[f] = "…"; _pinta("");
       try{
-        const payload = buildDatosPayload(curMod, ["poblacion"], { dataByFicha:{ poblacion:_recalcAffected[f] }, fecha:f });
+        let payload = buildDatosPayload(_mod, ["poblacion"], { dataByFicha:{ poblacion:_afect[f] }, fecha:f });
         // Fecha · Corrida · Módulo · Tanque · Supervivencia; sin supervivencia no hay nada que mandar de ese tanque.
         if(f !== _recalcHoyP) payload.rows = payload.rows.filter(r => r[4] !== "").map(r => r.map((v, c) => c <= 4 ? v : ""));
-        if(!payload.rows.length){ _recalcStatus[f] = "sin filas"; _recalcRenderPanel(fechas, ""); continue; }
+        // 31-12 (punto 12) · la ficha de HOY viaja completa: como en cualquier otro envío, lo borrado en ella se pregunta y se borra en la hoja.
+        const _lv = f === _recalcHoyP ? _lvPlan(_mod, payload, _entHoy) : null;
+        if(_lv) payload = _lv.payload;
+        if(!payload.rows.length){ _estado[f] = "sin filas"; _pinta(""); continue; }
+        if(_lv && !_lvConfirmar(_lv, (FICHA_LABELS.poblacion || "Población") + " · " + mLabel(_mod))){ _estado[f] = "sin enviar"; _pinta(""); continue; }
         /* H1 · el `false` de postPayload NO significa error. «encolado» (el dato se
            entrega y se verifica solo) y «en curso» (ya hay un envío de esta hoja en
            vuelo, del que postPayload ya avisó) devuelven false igual que un rechazo.
            Pintarlos «⚠ error de envío» empujaba a reenviar a mano lo que ya estaba a
            salvo. Mismo criterio que `_syncNotOkUI`; aquí va por DÍA porque el panel
            de recálculo lleva una fila por día. Un `rejected` sí sigue siendo error. */
-        const o = { dedupeSalt:"recalc:"+mLabel(curMod)+":"+f };
+        const o = { dedupeSalt:"recalc:"+mLabel(_mod)+":"+f };
         // T2.5 · la ficha de HOY lleva su marca: al llegar (directo o desde la cola) se da por enviada con la conciliación común, que
         // compara la versión. Antes quedaba «✅» aunque el reenvío fallara.
-        if(f === _recalcHoyP && typeof _marcaFichas === "function") o.mark = _marcaFichas(curMod, ["poblacion"]);
+        if(f === _recalcHoyP && _marcaHoy) o.mark = _marcaHoy;
         const sent = await postPayload(payload, url, o);
+        if(_lv && (sent || o.outcome === "queued")) _lv.anotar(!sent);   // 31-12 (punto 12)
         if(sent && o.mark && typeof _marcarEnviado === "function") _marcarEnviado(o);
-        _recalcStatus[f] = sent ? "ok"
+        _estado[f] = sent ? "ok"
           : (o.outcome === "queued" || o.outcome === "inflight") ? o.outcome : "err";
         /* El GAS manda el porqué en `message` y postPayload lo deja aquí SÓLO cuando
            rechaza. Sin recogerlo, «hoja no permitida» y «límite de filas» se veían
            exactamente igual y no había por dónde empezar. */
-        _recalcMotivo[f] = sent ? "" : (o.gasMessage || "");
-        _recalcRenderPanel(fechas, "");
-      }catch(_){ _recalcStatus[f] = "err"; _recalcRenderPanel(fechas, ""); }
+        _motivo[f] = sent ? "" : (o.gasMessage || "");
+        _pinta("");
+      }catch(_){ _estado[f] = "err"; _pinta(""); }
     }
   }
   updateDots(); updateSyncUI();
@@ -6793,6 +6973,7 @@ function _recalcRenderPanel(fechas, note){
       : st === "inflight" ? '<span style="color:#a16207">⏳ sincronización en curso</span>'
       : st === "…" ? '<span style="color:#a16207">enviando…</span>'
       : st === "sin filas" ? '<span style="color:#6b7280">sin datos por tanque</span>'
+      : st === "sin enviar" ? '<span style="color:#a16207;font-weight:600">sin enviar · la ficha queda pendiente</span>'
       : '<span style="color:#6b7280">recalculado (local)</span>';
     return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid #eee">
       <span style="font-size:12px"><b>📅 ${escapeHtml(f)}</b> · ${badge}${_recalcMotivo[f]
@@ -26230,7 +26411,7 @@ function buildMadPayload(ficha, records){
      LIMITS.biomol.maxRows en el GAS. Cada registro caduca a las BIO_TTL ms (48 h).
    • Flujo: formulario único + lista de historial inline. Cada registro
      tiene `synced` y se envía a la hoja "BIOMOL" en Google Sheets.
-   • Hoja destino (append-only): Fecha, Código, Corrida, Lugar, Tanque,
+   • Hoja destino (el GAS la reemplaza por Sesión): Fecha, Código, Corrida, Lugar, Tanque,
      Muestra, Estadío, Sexo, IHHNV, WSSV, BP, AHPND/EMS, NHPB.
 ══════════════════════════════════════════ */
 let _bioEditing = null;
@@ -41782,8 +41963,8 @@ function _renderBlancoParams(fp, d, _tqn, tec, _corrida, fecha, lbl){
 
   const rows = Array.from({length:TQS},(_,i)=>{
     const cells = PTIMES.map(t=>
-      `<td><input class="pinp" type="number" name="od_${i}_${t}" value="${escapeHtml(d["od_"+i+"_"+t]||"")}" step="0.01" placeholder="-" oninput="chkParam(this,3,10)"></td>
-       <td><input class="pinp" type="number" name="tc_${i}_${t}" value="${escapeHtml(d["tc_"+i+"_"+t]||"")}" step="0.01" placeholder="-" oninput="chkParam(this,20,40)"></td>`
+      `<td><input class="pinp" type="number" name="od_${i}_${t}" value="${escapeHtml(d["od_"+i+"_"+t]||"")}" min="${PAR_LIMITES.od[0]}" max="${PAR_LIMITES.od[1]}" step="0.01" placeholder="-" oninput="chkParam(this,3,10)"></td>
+       <td><input class="pinp" type="number" name="tc_${i}_${t}" value="${escapeHtml(d["tc_"+i+"_"+t]||"")}" min="${PAR_LIMITES.tc[0]}" max="${PAR_LIMITES.tc[1]}" step="0.01" placeholder="-" oninput="chkParam(this,20,40)"></td>`
     ).join("");
     return `<tr><td class="tqc">${tqCell(curMod,i,_tqn)}</td>${cells}</tr>`;
   }).join("");
